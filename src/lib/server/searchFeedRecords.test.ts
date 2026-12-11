@@ -4,6 +4,7 @@ import {
   LIVESTOCK_CROP_CODES,
   buildLivestockQuotes,
   buildSeafoodQuotes,
+  seafoodMarketNames,
   type LivestockFeedTables,
   type SeafoodQuoteRow,
 } from "./searchFeedRecords.ts";
@@ -214,5 +215,18 @@ describe("buildLivestockQuotes — series", () => {
 
   it("returns nothing for an empty snapshot", () => {
     assert.deepEqual(buildLivestockQuotes({}), []);
+  });
+});
+
+describe("seafoodMarketNames", () => {
+  it("lists the snapshot's own market names, busiest first, without blanks", () => {
+    const names = seafoodMarketNames([
+      seafoodRow({ 市場名稱: "台北" }),
+      seafoodRow({ 市場名稱: "台中" }),
+      seafoodRow({ 市場名稱: "台中" }),
+      seafoodRow({ 市場名稱: "" }),
+      seafoodRow({ 市場名稱: undefined }),
+    ]);
+    assert.deepEqual(names, ["台中", "台北"]);
   });
 });

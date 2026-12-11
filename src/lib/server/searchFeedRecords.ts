@@ -136,6 +136,26 @@ export function buildSeafoodQuotes(
   return quotes;
 }
 
+/**
+ * Market names exactly as they appear in the 漁產 snapshot, busiest first.
+ *
+ * The search filters 漁產 by 市場名稱, so the market picker has to offer these
+ * names. The old list came from MOA's SeafoodProdMarketType endpoint, whose
+ * names do not line up with the snapshot (or which may be unreachable), so a
+ * picked market returned nothing.
+ */
+export function seafoodMarketNames(rows: readonly SeafoodQuoteRow[]): string[] {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const name = String(row.市場名稱 ?? "").trim();
+    if (!name) continue;
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-Hant"))
+    .map(([name]) => name);
+}
+
 const RED_FEATHER_REGIONS = [
   { market: "北部", male: "RedFeather_N_M", female: "RedFeather_N_F" },
   { market: "中部", male: "RedFeather_C_M", female: "RedFeather_C_F" },

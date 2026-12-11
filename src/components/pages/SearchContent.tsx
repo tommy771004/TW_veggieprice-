@@ -30,6 +30,7 @@ import {
   type SearchPageSize,
 } from '@/lib/preferences'
 import { DEFAULT_MARKET, ALL_MARKET_SENTINEL } from '@/lib/constants'
+import { marketsMatch } from '@/lib/markets'
 import { usePublishAssistantView } from '@/lib/client/assistantView'
 import { ASSISTANT_MARKET_TYPES, type AssistantMarketType } from '@/lib/assistantCore'
 import {
@@ -124,6 +125,11 @@ function pickDefaultMarketForType(
   if (list.includes(DEFAULT_MARKET)) {
     return DEFAULT_MARKET
   }
+  // 漁產 uses short names (台北), so 台北一 / a preferred 台中市 maps to its match.
+  const fuzzy =
+    (preferredMarket && list.find((name) => marketsMatch(name, preferredMarket))) ||
+    list.find((name) => marketsMatch(name, DEFAULT_MARKET))
+  if (fuzzy) return fuzzy
   return list.find((name) => name !== ALL_MARKET_SENTINEL) ?? list[0] ?? DEFAULT_MARKET
 }
 
