@@ -17,6 +17,8 @@ export interface ChatEntry {
   text: string
   sources?: AssistantReply['sources']
   error?: boolean
+  /** Questions left today, as the server reported with this answer. */
+  remaining?: number
 }
 
 interface AssistantPanelProps {
@@ -59,6 +61,8 @@ let nextId = 1
 export default function AssistantPanel({ open, onClose, view, entries, setEntries }: AssistantPanelProps) {
   const [input, setInput] = useState('')
   const [pending, setPending] = useState(false)
+  // The newest count the server sent; unknown until the first answer today.
+  const remainingToday = [...entries].reverse().find((entry) => entry.remaining !== undefined)?.remaining
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -116,11 +120,13 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
       })
       const json = (await res.json().catch(() => ({}))) as Partial<AssistantReply> & { error?: string }
       if (!res.ok || typeof json.text !== 'string') {
-        setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text: json.error || '助理暫時無法回答，請稍後再試。', error: true }])
+        const remaining = typeof json.remaining === 'number' ? json.remaining : undefined
+        setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text: json.error || '助理暫時無法回答，請稍後再試。', error: true, remaining }])
         return
       }
       const text = json.text
-      setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text, sources: json.sources }])
+      const remaining = typeof json.remaining === 'number' ? json.remaining : undefined
+      setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text, sources: json.sources, remaining }])
     } catch {
       setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text: '網路連線異常，請稍後再試。', error: true }])
     } finally {
@@ -238,6 +244,11 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
             </button>
           </div>
           <p className="mt-1.5 px-1 text-[11px] text-on-surface-variant">
+            {remainingToday !== undefined && (
+              <span className="font-medium text-on-surface">
+                {remainingToday > 0 ? `今天還可以問 ${remainingToday} 題。` : '今天的提問次數已用完，明天再來。'}
+              </span>
+            )}
             價格為批發市場均價，不是零售價。資料來源：農業部農產品交易行情。
           </p>
         </form>
