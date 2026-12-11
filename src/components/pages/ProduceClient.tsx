@@ -40,6 +40,7 @@ import { ALL_MARKET_SENTINEL } from '@/lib/constants'
 import { summarizeHistory } from '@/lib/historySummary'
 import { getPriceUnit } from '@/lib/priceUnit'
 import { getUserPreferences } from '@/lib/preferences'
+import { usePublishAssistantView } from '@/lib/client/assistantView'
 import {
   groupMarketsByRegion,
   hasMultipleRegions,
@@ -125,6 +126,13 @@ export function ProduceClient({
   const [compareSort, setCompareSort] = useState<CompareSort>('asc')
   const [compareExpanded, setCompareExpanded] = useState(false)
   const [preferredMarket, setPreferredMarket] = useState('')
+  // Lets the price assistant answer "this crop" with the market the chart shows.
+  usePublishAssistantView({
+    page: 'produce',
+    crop: cropName,
+    market: historyMarket || undefined,
+    marketType: resolvedCategory === 'meat' ? 'meat' : resolvedCategory === 'seafood' ? 'seafood' : undefined,
+  })
 
   // Preferences live in localStorage, so read them after hydration.
   useEffect(() => {

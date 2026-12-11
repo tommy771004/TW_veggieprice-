@@ -1,0 +1,65 @@
+'use client'
+
+import { lazy, Suspense, useCallback, useState } from 'react'
+import { usePathname } from 'next/navigation'
+import type { AssistantView } from '@/lib/assistantCore'
+import { useAssistantView } from '@/lib/client/assistantView'
+import { triggerHaptic, hapticPatterns } from '@/lib/haptics'
+import type { ChatEntry } from './AssistantPanel'
+
+// The panel (and its chat code) loads only after the first tap.
+const AssistantPanel = lazy(() => import('./AssistantPanel'))
+
+/** What the page is, when the page itself published nothing (home, a market page). */
+function viewFromPath(pathname: string | null): AssistantView {
+  if (!pathname || pathname === '/') return { page: 'home' }
+  const market = pathname.match(/^\/market\/([^/]+)/)
+  if (market) {
+    try {
+      return { page: 'market', market: decodeURIComponent(market[1]).slice(0, 30) }
+    } catch {
+      return { page: 'market' }
+    }
+  }
+  if (pathname.startsWith('/watchlist')) return { page: 'watchlist' }
+  return { page: 'other' }
+}
+
+/** Floating entry to the 農時價 price assistant, mounted once in the root layout. */
+export function PriceAssistant() {
+  const pathname = usePathname()
+  const published = useAssistantView()
+  const view = published ?? viewFromPath(pathname)
+  const [open, setOpen] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  // Kept here so closing the panel does not lose the conversation.
+  const [entries, setEntries] = useState<ChatEntry[]>([])
+
+  const close = useCallback(() => setOpen(false), [])
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          triggerHaptic(hapticPatterns.success)
+          setLoaded(true)
+          setOpen(true)
+        }}
+        aria-label="開啟農時價助理"
+        aria-haspopup="dialog"
+        className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-4 z-40 flex h-12 items-center gap-1.5 rounded-full bg-primary pl-3 pr-4 text-label-bold font-semibold text-on-primary shadow-elevation-5 transition-opacity hover:opacity-90 md:bottom-8 md:left-6"
+      >
+        <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: '1.375rem' }}>
+          eco
+        </span>
+        問行情
+      </button>
+      {loaded && (
+        <Suspense fallback={null}>
+          <AssistantPanel open={open} onClose={close} view={view} entries={entries} setEntries={setEntries} />
+        </Suspense>
+      )}
+    </>
+  )
+}

@@ -30,6 +30,8 @@ import {
   type SearchPageSize,
 } from '@/lib/preferences'
 import { DEFAULT_MARKET, ALL_MARKET_SENTINEL } from '@/lib/constants'
+import { usePublishAssistantView } from '@/lib/client/assistantView'
+import { ASSISTANT_MARKET_TYPES, type AssistantMarketType } from '@/lib/assistantCore'
 import {
   groupMarketsByRegion,
   hasMultipleRegions,
@@ -164,6 +166,16 @@ export function SearchContent() {
   const [pageSize, setPageSize] = useState<SearchPageSize>(DEFAULT_SEARCH_PAGE_SIZE)
   
   const lastSearchId = useRef(0)
+
+  // Lets the price assistant answer about the crop and market being searched.
+  usePublishAssistantView({
+    page: 'search',
+    query: query.trim() || undefined,
+    market,
+    marketType: (ASSISTANT_MARKET_TYPES as readonly string[]).includes(marketType)
+      ? (marketType as AssistantMarketType)
+      : undefined,
+  })
 
   // Apply URL query (q / type / market) when landing from home movers etc.
   useEffect(() => {
