@@ -63,6 +63,8 @@ export interface AssistantReply {
   text: string
   /** Crops (and their data dates) the answer is based on, shown under the answer. */
   sources?: AssistantSource[]
+  /** Questions left today for this visitor, when the daily limit is on. */
+  remaining?: number
 }
 
 export const MAX_MESSAGE_LENGTH = 300

@@ -38,6 +38,19 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_created_at ON audit_log (created_at DES
 CREATE INDEX IF NOT EXISTS idx_audit_log_action     ON audit_log (action);
 CREATE INDEX IF NOT EXISTS idx_audit_log_session    ON audit_log (session_id);
 
+-- 3) 農時價助理每日額度 -----------------------------------------------------
+-- 每位匿名訪客每天 10 題、每個 IP 每天 30 題（台灣時間換日）。
+-- key_hash 是以 ASSISTANT_QUOTA_SECRET 做的 HMAC 雜湊，不存原始 cookie ID 或 IP。
+CREATE TABLE IF NOT EXISTS assistant_usage (
+  key_hash    TEXT        NOT NULL,                  -- HMAC(訪客 ID 或 IP)
+  day         DATE        NOT NULL,                  -- 台灣時間日期
+  count       INTEGER     NOT NULL DEFAULT 0,
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (key_hash, day)
+);
+
+CREATE INDEX IF NOT EXISTS idx_assistant_usage_day ON assistant_usage (day);
+
 -- 常用查詢範例 --------------------------------------------------------------
 -- 最新 50 筆回饋：
 --   SELECT created_at, category, message, contact FROM feedback ORDER BY created_at DESC LIMIT 50;
@@ -45,3 +58,5 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_session    ON audit_log (session_id);
 --   SELECT action, count(*) FROM audit_log WHERE created_at > now() - interval '7 days' GROUP BY action ORDER BY 2 DESC;
 -- 熱門頁面（近 7 天 page_view）：
 --   SELECT path, count(*) FROM audit_log WHERE action = 'page_view' AND created_at > now() - interval '7 days' GROUP BY path ORDER BY 2 DESC;
+-- 清掉一週前的助理額度紀錄（可定期手動執行）：
+--   DELETE FROM assistant_usage WHERE day < current_date - 7;
