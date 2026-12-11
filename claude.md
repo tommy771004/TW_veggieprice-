@@ -32,6 +32,7 @@ flowchart LR
 | `/api/prices/movers` | 首頁波動榜 | 以今日/昨日資料比對最大波動作物 |
 | `/api/prices/markets` | 作物跨市場比價 | 回傳同一作物在不同市場的即時均價與漲跌 |
 | `/api/prices/history` | 作物歷史走勢 | 正常回傳 `data`、`closedDays`；失敗時回傳錯誤與空資料 |
+| `/api/assistant` | 農時價助理（POST） | 只回答批發行情問題；依頁面正在看的品項／市場（`src/lib/client/assistantView.ts`）與問題中的品名，從 `fetchSearchRecords`／`fetchMarketData` 取最新行情再交給 OpenRouter（`src/lib/server/openrouter.ts`）。沒設 `OPENROUTER_API_KEY` 或模型失敗時改用行情摘要回答 |
 
 ## 休市日與圖表策略
 

@@ -1,0 +1,248 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import type { Dispatch, FormEvent, SetStateAction } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  MAX_HISTORY_MESSAGES,
+  MAX_MESSAGE_LENGTH,
+  SCOPE_REPLY,
+  type AssistantReply,
+  type AssistantView,
+} from '@/lib/assistantCore'
+
+export interface ChatEntry {
+  id: number
+  role: 'user' | 'assistant'
+  text: string
+  sources?: AssistantReply['sources']
+  error?: boolean
+}
+
+interface AssistantPanelProps {
+  open: boolean
+  onClose: () => void
+  view: AssistantView
+  entries: ChatEntry[]
+  setEntries: Dispatch<SetStateAction<ChatEntry[]>>
+}
+
+const MARKET_TYPE_LABEL: Record<string, string> = {
+  Veg: '蔬菜',
+  Fruit: '水果',
+  Flower: '花卉',
+  meat: '肉品',
+  seafood: '漁產',
+}
+
+/** The crop or keyword the current page is about, if any. */
+function viewSubject(view: AssistantView): string | undefined {
+  return view.crop ?? view.query
+}
+
+function viewLabel(view: AssistantView): string | undefined {
+  const parts = [viewSubject(view), view.market, view.marketType && !viewSubject(view) ? MARKET_TYPE_LABEL[view.marketType] : undefined]
+    .filter((part): part is string => Boolean(part))
+  return parts.length > 0 ? parts.join(' · ') : undefined
+}
+
+function suggestionsFor(view: AssistantView): string[] {
+  const subject = viewSubject(view)
+  if (subject) {
+    return [`${subject}今天多少錢？`, `哪個市場的${subject}最便宜？`, `${subject}最近一個月是漲還是跌？`]
+  }
+  return ['今天高麗菜多少錢？', '香蕉哪個市場最便宜？', '番茄最近是漲還是跌？']
+}
+
+let nextId = 1
+
+export default function AssistantPanel({ open, onClose, view, entries, setEntries }: AssistantPanelProps) {
+  const [input, setInput] = useState('')
+  const [pending, setPending] = useState(false)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+
+  // Escape closes; the page behind does not scroll; focus starts in the input
+  // and returns to the launcher (the previously focused element) on close.
+  useEffect(() => {
+    if (!open) return
+    const previouslyFocused = document.activeElement as HTMLElement | null
+    function onKey(event: KeyboardEvent) {
+      if (event.key === 'Escape') onClose()
+      if (event.key !== 'Tab' || !dialogRef.current) return
+      const focusable = dialogRef.current.querySelectorAll<HTMLElement>('button:not([disabled]), textarea:not([disabled])')
+      if (focusable.length === 0) return
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    inputRef.current?.focus()
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = previousOverflow
+      previouslyFocused?.focus?.()
+    }
+  }, [open, onClose])
+
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' })
+  }, [entries, pending])
+
+  async function ask(question: string) {
+    const message = question.trim()
+    if (!message || pending) return
+    const history = entries
+      .filter((entry) => !entry.error)
+      .slice(-MAX_HISTORY_MESSAGES)
+      .map((entry) => ({ role: entry.role, content: entry.text }))
+    setEntries((prev) => [...prev, { id: nextId++, role: 'user', text: message }])
+    setInput('')
+    setPending(true)
+    try {
+      const res = await fetch('/api/assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, history, view }),
+      })
+      const json = (await res.json().catch(() => ({}))) as Partial<AssistantReply> & { error?: string }
+      if (!res.ok || typeof json.text !== 'string') {
+        setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text: json.error || '助理暫時無法回答，請稍後再試。', error: true }])
+        return
+      }
+      const text = json.text
+      setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text, sources: json.sources }])
+    } catch {
+      setEntries((prev) => [...prev, { id: nextId++, role: 'assistant', text: '網路連線異常，請稍後再試。', error: true }])
+    } finally {
+      setPending(false)
+    }
+  }
+
+  function onSubmit(event: FormEvent) {
+    event.preventDefault()
+    void ask(input)
+  }
+
+  if (!open) return null
+  const label = viewLabel(view)
+
+  return createPortal(
+    <div className="fixed inset-0 z-[110] flex items-end justify-center md:items-center md:p-4">
+      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} aria-hidden="true" />
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="price-assistant-title"
+        className="relative z-10 flex h-[85dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-surface text-on-surface shadow-elevation-5 md:h-[70vh] md:max-w-[420px] md:rounded-3xl"
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-black/5 p-4">
+          <div className="min-w-0">
+            <h2 id="price-assistant-title" className="text-label-bold font-semibold text-primary">農時價助理</h2>
+            <p className="mt-0.5 text-body-sm text-on-surface-variant">
+              {label ? `正在看：${label}` : '只回答批發行情相關問題'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="關閉農時價助理"
+            className="touch-target -mr-2 -mt-2 flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-container"
+          >
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: '1.375rem' }}>
+              close
+            </span>
+          </button>
+        </div>
+
+        <div ref={listRef} className="flex-1 space-y-3 overflow-y-auto p-4" aria-live="polite">
+          <p className="max-w-[85%] rounded-2xl rounded-tl-md bg-surface-container px-3 py-2 text-body-sm">{SCOPE_REPLY}</p>
+          {entries.map((entry) =>
+            entry.role === 'user' ? (
+              <p key={entry.id} className="ml-auto max-w-[85%] whitespace-pre-line rounded-2xl rounded-tr-md bg-primary px-3 py-2 text-body-sm text-on-primary">
+                {entry.text}
+              </p>
+            ) : (
+              <div key={entry.id} className="max-w-[85%]">
+                <p className={`whitespace-pre-line rounded-2xl rounded-tl-md px-3 py-2 text-body-sm ${entry.error ? 'bg-red-50 text-red-800 dark:bg-red-950/40 dark:text-red-200' : 'bg-surface-container'}`}>
+                  {entry.text}
+                </p>
+                {entry.sources && entry.sources.length > 0 && (
+                  <p className="mt-1 px-1 text-[11px] text-on-surface-variant">
+                    依據農業部批發行情：{entry.sources.map((source) => `${source.crop}${source.date ? `（${source.date}）` : ''}`).join('、')}
+                  </p>
+                )}
+              </div>
+            ),
+          )}
+          {pending && (
+            <p className="max-w-[85%] rounded-2xl rounded-tl-md bg-surface-container px-3 py-2 text-body-sm text-on-surface-variant">
+              查詢行情中…
+            </p>
+          )}
+        </div>
+
+        {entries.length === 0 && (
+          <div className="flex flex-wrap gap-2 px-4 pb-2" role="group" aria-label="建議問題">
+            {suggestionsFor(view).map((suggestion) => (
+              <button
+                key={suggestion}
+                type="button"
+                onClick={() => void ask(suggestion)}
+                disabled={pending}
+                className="rounded-full bg-primary/10 px-3 py-1.5 text-body-sm text-primary transition-colors hover:bg-primary/15 disabled:opacity-50"
+              >
+                {suggestion}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <form onSubmit={onSubmit} className="border-t border-black/5 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
+          <div className="flex items-end gap-2">
+            <textarea
+              ref={inputRef}
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  void ask(input)
+                }
+              }}
+              rows={1}
+              maxLength={MAX_MESSAGE_LENGTH}
+              placeholder="例如：高麗菜今天哪個市場最便宜？"
+              aria-label="輸入行情問題"
+              className="max-h-28 min-h-11 flex-1 resize-none rounded-2xl bg-surface-container px-3 py-2.5 text-body-sm outline-none focus:ring-2 focus:ring-primary/40"
+            />
+            <button
+              type="submit"
+              disabled={pending || !input.trim()}
+              aria-label="送出問題"
+              className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-primary text-on-primary transition-opacity hover:opacity-90 disabled:opacity-40"
+            >
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: '1.25rem' }}>
+                arrow_upward
+              </span>
+            </button>
+          </div>
+          <p className="mt-1.5 px-1 text-[11px] text-on-surface-variant">
+            價格為批發市場均價，不是零售價。資料來源：農業部農產品交易行情。
+          </p>
+        </form>
+      </div>
+    </div>,
+    document.body,
+  )
+}

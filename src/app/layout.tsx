@@ -15,6 +15,7 @@ import { FramerMotionProvider } from '@/components/providers/FramerMotionProvide
 // the layout chunks), but its lazy reference made a cold render's RSC rows differ from
 // a warm render's (seen on /), so ISR could write an "updated" copy with unchanged data.
 import { OnboardingModal } from '@/components/ui/OnboardingModal'
+import { PriceAssistant } from '@/components/assistant/PriceAssistant'
 
 import { SITE_URL, GOOGLE_SITE_VERIFICATION } from '@/lib/env'
 import { ONBOARDING_HEAD_SCRIPT, ONBOARDING_HIDE_CSS } from '@/lib/onboarding'
@@ -99,6 +100,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           </div>
           <SiteFooter />
           <BottomNav />
+          <PriceAssistant />
         </FramerMotionProvider>
         <OnboardingModal />
       </body>
