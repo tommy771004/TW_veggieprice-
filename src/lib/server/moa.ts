@@ -55,6 +55,7 @@ import { resolveMarketRegion, type MarketRegion } from "@/lib/marketRegion";
 import {
   buildLivestockQuotes,
   buildSeafoodQuotes,
+  seafoodMarketNames,
 } from "@/lib/server/searchFeedRecords";
 import {
   fetchLatestSeafoodData,
@@ -612,28 +613,15 @@ export async function fetchMarkets(type: string = "Veg"): Promise<string[]> {
     return fetchLivestockMarketsCached();
   }
   if (normalizedType === "seafood") {
-    const cachedFn = unstable_cache(
-      async (): Promise<string[]> => {
-        const allMarkets = new Set<string>();
-        allMarkets.add("全部市場");
-        try {
-          const records = await fetchMOAEndpointRecords<{
-            SeafoodMarketName?: string;
-          }>("SeafoodProdMarketType", new URLSearchParams(), 1);
-          for (const record of records) {
-            if (record.SeafoodMarketName) {
-              allMarkets.add(record.SeafoodMarketName);
-            }
-          }
-        } catch (e) {
-          console.error("Failed to fetch seafood markets", e);
-        }
-        return Array.from(allMarkets);
-      },
-      ["moa-markets", normalizedType],
-      { revalidate: 86400 }, // 24 hours
-    );
-    return cachedFn();
+    // Offer exactly the market names the 漁產 snapshot uses, so a picked market
+    // always matches the search filter.
+    try {
+      const names = seafoodMarketNames(await fetchLatestSeafoodData());
+      return [ALL_MARKET_SENTINEL, ...names];
+    } catch (e) {
+      console.error("Failed to read seafood markets", e);
+      return [ALL_MARKET_SENTINEL];
+    }
   }
   if (normalizedType === "Flower") {
     // MOA 的 CropMarketType 端點不含花卉市場；花卉固定為 5 個花卉批發市場，
@@ -713,7 +701,7 @@ const fetchMarketOptionsCached = unstable_cache(
       updatedAt: new Date().toISOString(),
     };
   },
-  ["moa-market-options-v5"],
+  ["moa-market-options-v6"],
   { revalidate: 3600 },
 );
 
@@ -1986,8 +1974,13 @@ export async function fetchSearchRecords(
   if (options.marketType === "seafood") {
     try {
       const rows = await fetchLatestSeafoodData();
+      // 漁產 uses short names (台北); accept 台北一 / 臺北市 style picks too.
+      const matchesSeafoodMarket = (record: { marketName: string }) =>
+        !options.market ||
+        options.market === ALL_MARKET_SENTINEL ||
+        marketsMatch(record.marketName, options.market);
       const quotes = buildSeafoodQuotes(rows).filter(
-        (quote) => matchesCrop(quote) && matchesMarket(quote),
+        (quote) => matchesCrop(quote) && matchesSeafoodMarket(quote),
       );
       return { records: aggregateSearchRecords(quotes, window) };
     } catch {

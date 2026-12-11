@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const { readRecentMoaData } = require('./recent-moa-data');
+const { readLivestockSnapshot, mergeLivestockSnapshot } = require('./livestock-snapshot');
 
 // Helper to fetch with retries using exponential backoff + full jitter.
 // Jitter formula: random delay in [0, min(CAP, base * 2^attempt)] — avoids
@@ -592,6 +593,12 @@ async function main() {
 
   const livestockPath = path.join(publicDataDir, 'latest-livestock.json');
   const tempLivestockPath = livestockPath + '.tmp';
+  // Never let a run where MOA was unreachable erase the previous 肉品 snapshot.
+  const merged = mergeLivestockSnapshot(livestockData, readLivestockSnapshot(livestockPath));
+  livestockData = merged.data;
+  if (merged.kept.length > 0) {
+    console.warn(`   ⚠️ 以下畜禽資料本次沒有取得，保留既有 snapshot: ${merged.kept.join(', ')}`);
+  }
   const livestockPayload = {
     metadata: {
       lastUpdated: new Date().toISOString(),
