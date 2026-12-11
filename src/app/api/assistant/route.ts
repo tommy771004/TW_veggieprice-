@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { sanitizeAssistantRequest } from '@/lib/assistantCore'
+import { localReply, sanitizeAssistantRequest } from '@/lib/assistantCore'
 import { answerPriceQuestion } from '@/lib/server/assistant'
 import { IP_QUOTA_EXHAUSTED_MESSAGE, takeAssistantQuestion, type QuotaDecision } from '@/lib/server/assistantQuota'
 import {
@@ -42,6 +42,10 @@ export async function POST(req: NextRequest) {
   if ('error' in request) {
     return NextResponse.json({ error: request.error }, { status: 400, headers: NO_STORE })
   }
+
+  // Greetings and plainly off-topic questions cost nothing, so they do not use up a question.
+  const quick = localReply(request.message)
+  if (quick) return NextResponse.json(quick, { headers: NO_STORE })
 
   const quota = await takeAssistantQuestion(req)
   if (quota.enforced && !quota.allowed) {

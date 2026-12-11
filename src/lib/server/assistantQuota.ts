@@ -74,19 +74,27 @@ export async function takeAssistantQuestion(req: NextRequest, nowMs = Date.now()
     `
   }
 
+  let visitorCounted = false
   try {
     const used = await take(visitorKey, DAILY_QUESTION_LIMIT)
     if (used === null) {
       return { enforced: true, allowed: false, reason: 'visitor', retryAfter: secondsUntilTaipeiMidnight(nowMs), cookie }
     }
-    if (ipKey && (await take(ipKey, DAILY_IP_LIMIT)) === null) {
+    visitorCounted = true
+    const ipUsed = ipKey ? await take(ipKey, DAILY_IP_LIMIT) : undefined
+    if (ipUsed === null) {
       await giveBack(visitorKey)
       return { enforced: true, allowed: false, reason: 'ip', retryAfter: secondsUntilTaipeiMidnight(nowMs), cookie }
     }
+    // The visitor can ask until either allowance runs out, so show the smaller one.
+    const remaining = Math.min(
+      DAILY_QUESTION_LIMIT - used,
+      ipUsed === undefined ? Infinity : DAILY_IP_LIMIT - ipUsed,
+    )
     return {
       enforced: true,
       allowed: true,
-      remaining: Math.max(0, DAILY_QUESTION_LIMIT - used),
+      remaining: Math.max(0, remaining),
       cookie,
       refund: async () => {
         try {
@@ -100,6 +108,8 @@ export async function takeAssistantQuestion(req: NextRequest, nowMs = Date.now()
   } catch (error) {
     // 資料表還沒建立或資料庫暫時不通時，不要讓助理整個壞掉。
     log.error('daily quota check failed', { reason: error instanceof Error ? error.message : String(error) })
+    // The limit is off for this question, so it should not count against the visitor either.
+    if (visitorCounted) await giveBack(visitorKey).catch(() => {})
     return { enforced: false }
   }
 }

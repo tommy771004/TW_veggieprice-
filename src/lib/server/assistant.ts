@@ -5,8 +5,11 @@ import {
   findMarketInText,
   formatSnapshot,
   hasPriceData,
+  leaksInstructions,
   localReply,
   looksLikePriceQuestion,
+  noDataReply,
+  numbersBackedByData,
   parseModelReply,
   SCOPE_REPLY,
   type AssistantReply,
@@ -65,6 +68,14 @@ export async function loadCropSnapshot(crop: string, view: AssistantView, focusM
       : fetchMarketData(crop, scopeMarket, '1M'),
   ])
 
+  // Both lookups failing (or failing quotes with no history to fall back on)
+  // means the feed is down, which is not the same as this crop having no data.
+  const quotesFailed = quotesResult.status === 'rejected' || Boolean(quotesResult.value.error)
+  const historyUsable = historyResult.status === 'fulfilled'
+    && historyResult.value !== null
+    && !historyResult.value.error
+  if (quotesFailed && !historyUsable) snapshot.lookupFailed = true
+
   if (quotesResult.status === 'fulfilled' && !quotesResult.value.error) {
     // Same row selection as /api/prices/markets: this crop's varieties only,
     // one row per market at its latest trading day, no 休市 placeholders.
@@ -77,7 +88,8 @@ export async function loadCropSnapshot(crop: string, view: AssistantView, focusM
         byMarket.set(row.marketName, {
           marketName: row.marketName,
           avgPrice: row.avgPrice,
-          priceChange: row.priceChange ?? 0,
+          // Unknown is not 0%: formatSnapshot says there is nothing to compare.
+          priceChange: typeof row.priceChange === 'number' && Number.isFinite(row.priceChange) ? row.priceChange : null,
           date: row.date,
         })
       }
@@ -127,19 +139,20 @@ export async function answerPriceQuestion(request: AssistantRequest, apiKey: str
   const withData = snapshots.filter(hasPriceData)
   const sources = sourcesOf(snapshots)
 
+  const priceQuestion = looksLikePriceQuestion(message, KNOWN_CROPS)
   // Without the model, answer only questions that plainly ask about prices.
   const answerFromData = (): AssistantReply =>
-    crops.length > 0 && looksLikePriceQuestion(message, KNOWN_CROPS)
+    crops.length > 0 && priceQuestion
       ? { text: fallbackAnswer(snapshots), sources }
       : { text: SCOPE_REPLY }
 
   if (!apiKey) return answerFromData()
+  // Nothing to answer from: say so instead of letting the model fill the gap.
+  if (crops.length > 0 && withData.length === 0 && priceQuestion) return { text: noDataReply(snapshots) }
 
-  const systemPrompt = buildSystemPrompt({
-    today: todayISO(),
-    view,
-    dataBlock: withData.map(formatSnapshot).join('\n\n'),
-  })
+  const today = todayISO()
+  const dataBlock = withData.map(formatSnapshot).join('\n\n')
+  const systemPrompt = buildSystemPrompt({ today, view, dataBlock })
   const firstUser = history.findIndex((entry) => entry.role === 'user')
   const dialogue = firstUser < 0 ? [] : history.slice(firstUser)
 
@@ -153,6 +166,9 @@ export async function answerPriceQuestion(request: AssistantRequest, apiKey: str
     if (!parsed) throw new Error('ASSISTANT_REPLY_UNREADABLE')
     if (parsed.scope !== 'price') return { text: SCOPE_REPLY }
     if (!parsed.text) throw new Error('ASSISTANT_REPLY_EMPTY')
+    if (leaksInstructions(parsed.text)) return { text: SCOPE_REPLY }
+    // Every figure must come from the data; a made-up price is worse than the plain summary.
+    if (!numbersBackedByData(parsed.text, `${dataBlock}\n${today}`)) throw new Error('ASSISTANT_REPLY_UNSUPPORTED_NUMBER')
     return { text: parsed.text, sources }
   } catch (error) {
     logger.warn('model reply failed, answering from data', {
