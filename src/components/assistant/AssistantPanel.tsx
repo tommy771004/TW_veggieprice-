@@ -1,7 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import type { Dispatch, FormEvent, SetStateAction } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { Dispatch, FormEvent, RefObject, SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import {
   MAX_HISTORY_MESSAGES,
@@ -10,6 +10,15 @@ import {
   type AssistantReply,
   type AssistantView,
 } from '@/lib/assistantCore'
+import {
+  CLOSE_FALLBACK_EASING,
+  CLOSE_SPRING,
+  OPEN_FALLBACK_EASING,
+  OPEN_SPRING,
+  springEasing,
+  startScale,
+  transformOrigin,
+} from '@/lib/client/assistantMotion'
 
 export interface ChatEntry {
   id: number
@@ -27,6 +36,8 @@ interface AssistantPanelProps {
   view: AssistantView
   entries: ChatEntry[]
   setEntries: Dispatch<SetStateAction<ChatEntry[]>>
+  /** The 問行情 button: the panel grows out of it and shrinks back into it. */
+  launcherRef?: RefObject<HTMLElement | null>
 }
 
 const MARKET_TYPE_LABEL: Record<string, string> = {
@@ -58,7 +69,28 @@ function suggestionsFor(view: AssistantView): string[] {
 
 let nextId = 1
 
-export default function AssistantPanel({ open, onClose, view, entries, setEntries }: AssistantPanelProps) {
+const OPEN_MOTION = springEasing(OPEN_SPRING)
+const CLOSE_MOTION = springEasing(CLOSE_SPRING)
+
+function supportsLinearEasing(): boolean {
+  return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('transition-timing-function', 'linear(0, 1)')
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+/** The panel's scale and opacity right now, so an interrupted animation can carry on from there. */
+function currentPose(dialog: HTMLElement, backdrop: HTMLElement) {
+  const style = getComputedStyle(dialog)
+  let scale = 1
+  if (style.transform && style.transform !== 'none' && typeof DOMMatrixReadOnly === 'function') {
+    scale = new DOMMatrixReadOnly(style.transform).a
+  }
+  return { scale, opacity: Number(style.opacity), backdrop: Number(getComputedStyle(backdrop).opacity) }
+}
+
+export default function AssistantPanel({ open, onClose, view, entries, setEntries, launcherRef }: AssistantPanelProps) {
   const [input, setInput] = useState('')
   const [pending, setPending] = useState(false)
   // The newest count the server sent; unknown until the first answer today.
@@ -66,6 +98,70 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
+  const backdropRef = useRef<HTMLDivElement>(null)
+  const animationsRef = useRef<Animation[]>([])
+  // Stays true through the closing animation, so the panel can shrink away.
+  const [mounted, setMounted] = useState(open)
+  if (open && !mounted) setMounted(true)
+
+  // Opening grows the panel out of the 問行情 button on a light spring;
+  // closing shrinks it back in. A second tap mid-animation carries on from
+  // where the panel is. With reduced motion it only fades.
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current
+    const backdrop = backdropRef.current
+    if (!mounted) return
+    if (!dialog || !backdrop || typeof dialog.animate !== 'function') {
+      if (!open) setMounted(false)
+      return
+    }
+    const running = animationsRef.current.some((animation) => animation.playState === 'running')
+    const from = running ? currentPose(dialog, backdrop) : null
+    animationsRef.current.forEach((animation) => animation.cancel())
+
+    const reduced = prefersReducedMotion()
+    const panelRect = dialog.getBoundingClientRect()
+    const launcherRect = launcherRef?.current?.getBoundingClientRect() ?? null
+    const smallest = reduced ? 1 : startScale(panelRect, launcherRect)
+    dialog.style.transformOrigin = transformOrigin(panelRect, launcherRect)
+    const linear = supportsLinearEasing()
+
+    if (open) {
+      const motion = reduced ? { easing: 'ease-out', durationMs: 150 } : OPEN_MOTION
+      const scale = from?.scale ?? smallest
+      animationsRef.current = [
+        dialog.animate([{ transform: `scale(${scale})` }, { transform: 'scale(1)' }], {
+          duration: motion.durationMs,
+          easing: reduced ? motion.easing : linear ? motion.easing : OPEN_FALLBACK_EASING,
+        }),
+        dialog.animate([{ opacity: from?.opacity ?? 0 }, { opacity: 1 }], { duration: reduced ? 150 : 180, easing: 'ease-out' }),
+        backdrop.animate([{ opacity: from?.backdrop ?? 0 }, { opacity: 1 }], { duration: reduced ? 150 : 280, easing: 'ease-out' }),
+      ]
+      return
+    }
+
+    const motion = reduced ? { easing: 'ease-in', durationMs: 150 } : CLOSE_MOTION
+    const scale = from?.scale ?? 1
+    const opacity = from?.opacity ?? 1
+    const shrink = dialog.animate([{ transform: `scale(${scale})` }, { transform: `scale(${smallest})` }], {
+      duration: motion.durationMs,
+      easing: reduced ? motion.easing : linear ? motion.easing : CLOSE_FALLBACK_EASING,
+      fill: 'forwards',
+    })
+    animationsRef.current = [
+      shrink,
+      // Hold, then fade as it reaches the button, as an iOS popover does.
+      dialog.animate([{ opacity, offset: 0 }, { opacity, offset: reduced ? 0 : 0.2 }, { opacity: 0 }], {
+        duration: reduced ? 150 : Math.round(motion.durationMs * 0.6),
+        easing: 'ease-in',
+        fill: 'forwards',
+      }),
+      backdrop.animate([{ opacity: from?.backdrop ?? 1 }, { opacity: 0 }], { duration: reduced ? 150 : 220, easing: 'ease-in', fill: 'forwards' }),
+    ]
+    shrink.finished.then(() => setMounted(false)).catch(() => {
+      // Cancelled: reopened before it finished.
+    })
+  }, [open, mounted, launcherRef])
 
   // Escape closes; the page behind does not scroll; focus returns to the
   // launcher (the previously focused element) on close. Focus starts in the
@@ -144,18 +240,19 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
     void ask(input)
   }
 
-  if (!open) return null
+  if (!mounted) return null
   const label = viewLabel(view)
 
   return createPortal(
-    <div className="fixed inset-0 z-[110] flex items-end justify-center md:items-center md:p-4">
-      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} aria-hidden="true" />
+    <div className={`fixed inset-0 z-[110] flex items-end justify-center md:items-center md:p-4 ${open ? '' : 'pointer-events-none'}`}>
+      <div ref={backdropRef} className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} aria-hidden="true" />
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="price-assistant-title"
         tabIndex={-1}
+        inert={!open}
         className="relative z-10 flex outline-none h-[85dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-surface text-on-surface shadow-elevation-5 md:h-[70vh] md:max-w-[420px] md:rounded-3xl"
       >
         <div className="flex items-start justify-between gap-3 border-b border-black/5 p-4">

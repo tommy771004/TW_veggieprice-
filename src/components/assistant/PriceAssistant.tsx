@@ -1,6 +1,6 @@
 'use client'
 
-import { lazy, Suspense, useCallback, useState } from 'react'
+import { lazy, Suspense, useCallback, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import type { AssistantView } from '@/lib/assistantCore'
 import { useAssistantView } from '@/lib/client/assistantView'
@@ -36,10 +36,12 @@ export function PriceAssistant() {
   const [entries, setEntries] = useState<ChatEntry[]>([])
 
   const close = useCallback(() => setOpen(false), [])
+  const launcherRef = useRef<HTMLButtonElement>(null)
 
   return (
     <>
       <button
+        ref={launcherRef}
         type="button"
         onClick={() => {
           triggerHaptic(hapticPatterns.success)
@@ -57,7 +59,7 @@ export function PriceAssistant() {
       </button>
       {loaded && (
         <Suspense fallback={null}>
-          <AssistantPanel open={open} onClose={close} view={view} entries={entries} setEntries={setEntries} />
+          <AssistantPanel open={open} onClose={close} view={view} entries={entries} setEntries={setEntries} launcherRef={launcherRef} />
         </Suspense>
       )}
     </>
