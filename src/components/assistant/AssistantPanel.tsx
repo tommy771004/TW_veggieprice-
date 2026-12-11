@@ -67,8 +67,11 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
   const listRef = useRef<HTMLDivElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
 
-  // Escape closes; the page behind does not scroll; focus starts in the input
-  // and returns to the launcher (the previously focused element) on close.
+  // Escape closes; the page behind does not scroll; focus returns to the
+  // launcher (the previously focused element) on close. Focus starts in the
+  // input only with a mouse or trackpad: on a phone that would open the
+  // on-screen keyboard before the user has read anything, so focus goes to
+  // the dialog itself and the keyboard opens when they tap the input.
   useEffect(() => {
     if (!open) return
     const previouslyFocused = document.activeElement as HTMLElement | null
@@ -90,7 +93,9 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
     document.addEventListener('keydown', onKey)
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
-    inputRef.current?.focus()
+    const finePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches
+    if (finePointer) inputRef.current?.focus()
+    else dialogRef.current?.focus({ preventScroll: true })
     return () => {
       document.removeEventListener('keydown', onKey)
       document.body.style.overflow = previousOverflow
@@ -150,7 +155,8 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
         role="dialog"
         aria-modal="true"
         aria-labelledby="price-assistant-title"
-        className="relative z-10 flex h-[85dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-surface text-on-surface shadow-elevation-5 md:h-[70vh] md:max-w-[420px] md:rounded-3xl"
+        tabIndex={-1}
+        className="relative z-10 flex outline-none h-[85dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-surface text-on-surface shadow-elevation-5 md:h-[70vh] md:max-w-[420px] md:rounded-3xl"
       >
         <div className="flex items-start justify-between gap-3 border-b border-black/5 p-4">
           <div className="min-w-0">
@@ -230,7 +236,8 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
               maxLength={MAX_MESSAGE_LENGTH}
               placeholder="例如：高麗菜今天哪個市場最便宜？"
               aria-label="輸入行情問題"
-              className="max-h-28 min-h-11 flex-1 resize-none rounded-2xl bg-surface-container px-3 py-2.5 text-body-sm outline-none focus:ring-2 focus:ring-primary/40"
+              /* 16px on touch screens: iOS zooms the whole page into any field with smaller text. */
+              className="max-h-28 min-h-11 flex-1 resize-none rounded-2xl bg-surface-container px-3 py-2.5 text-[16px] leading-6 outline-none focus:ring-2 focus:ring-primary/40 [@media(pointer:fine)]:text-body-sm"
             />
             <button
               type="submit"
