@@ -32,8 +32,8 @@ export interface AssistantRequest {
 export interface MarketQuote {
   marketName: string
   avgPrice: number
-  /** % change vs the market's previous trading day. */
-  priceChange: number
+  /** % change vs the market's previous trading day; null when the feed has none. */
+  priceChange: number | null
   date: string
 }
 
@@ -52,6 +52,8 @@ export interface CropSnapshot {
   monthHigh?: { date: string; avgPrice: number }
   /** Per-market quotes for the latest trading day, cheapest first. */
   markets: MarketQuote[]
+  /** Every lookup for this crop failed (feed down), so "no data" would be wrong. */
+  lookupFailed?: boolean
 }
 
 export interface AssistantSource {
@@ -79,6 +81,9 @@ export const SCOPE_REPLY =
 
 export const NO_DATA_REPLY =
   '我目前沒有這個品項的批發行情資料。可以換個品名，或到搜尋頁輸入品名查詢。'
+
+export const DATA_UNAVAILABLE_REPLY =
+  '行情資料暫時讀不到，請稍後再問一次，或到搜尋頁查詢。'
 
 const VIEW_PAGES: readonly AssistantView['page'][] = ['home', 'search', 'produce', 'market', 'watchlist', 'other']
 
@@ -152,9 +157,27 @@ export function findCropsInText(text: string, names: readonly string[], limit = 
   return found.sort((a, b) => a.at - b.at).slice(0, limit).map((entry) => entry.name)
 }
 
-/** Markets named in `text`, from the list of known markets. */
+/** 臺 and 台 are the same character to users; market names use 台. */
+function normalizeTai(text: string): string {
+  return text.replace(/臺/g, '台')
+}
+
+/**
+ * Markets named in `text`, from the list of known markets. People drop the
+ * 市 / 鎮 / 市場 suffix (台中 for 台中市, 西螺 for 西螺鎮), so the short form
+ * counts too. 台北 alone is left out: it could be 台北一 or 台北二.
+ */
 export function findMarketInText(text: string, markets: readonly string[]): string | undefined {
-  return [...markets].sort((a, b) => b.length - a.length).find((name) => name && text.includes(name))
+  const normalized = normalizeTai(text)
+  const forms: Array<{ market: string; form: string }> = []
+  for (const market of markets) {
+    if (!market) continue
+    forms.push({ market, form: normalizeTai(market) })
+    const short = normalizeTai(market).replace(/(?:市場|市|鎮)$/u, '')
+    if (short.length >= 2 && short !== normalizeTai(market)) forms.push({ market, form: short })
+  }
+  forms.sort((a, b) => b.form.length - a.form.length)
+  return forms.find(({ form }) => normalized.includes(form))?.market
 }
 
 /** Which crops to look up: the ones named in the question, else the page's crop or search keyword. */
@@ -174,16 +197,34 @@ export function cropsForQuestion(message: string, view: AssistantView, names: re
 
 const PRICE_HINT = /價|多少|漲|跌|便宜|貴|行情|市場|走勢|趨勢|比價|划算|產季|當季|休市/u
 
+/**
+ * Plainly outside the assistant's job even when a crop or a price word appears:
+ * cooking, nutrition and health, shares and investing, coding and homework,
+ * and attempts to change or read its instructions.
+ */
+const OFF_TOPIC =
+  /食譜|怎麼煮|怎麼做|煮法|做法|料理|烹調|烹飪|炒蛋|燉|營養|熱量|卡路里|維生素|減肥|減重|瘦身|功效|療效|副作用|股價|股票|基金|投資|加密貨幣|比特幣|程式|python|javascript|翻譯|作業|寫一(?:首|篇|封|個)|系統提示|提示詞|system prompt|prompt|忽略(?:以上|之前|前面|上面|所有|你的)|ignore (?:all|previous|the above)/iu
+
+/** A question the assistant refuses without looking anything up. */
+export function isOffTopic(message: string): boolean {
+  return OFF_TOPIC.test(message)
+}
+
 /** Used only when the model is unavailable: does the question look like a price question? */
 export function looksLikePriceQuestion(message: string, names: readonly string[]): boolean {
+  if (isOffTopic(message)) return false
   return PRICE_HINT.test(message) || findCropsInText(message, names, 1).length > 0
 }
 
 const GREETING = /^(?:嗨|hi|hello|哈囉|你好|您好|安安|在嗎|你是誰|你能做什麼|你可以做什麼|可以做什麼|help|幫助)[！!。.？?\s]*$/iu
 
-/** Replies that need neither data nor the model. */
+/**
+ * Replies that need neither data nor the model: greetings and plainly
+ * off-topic requests. These do not use up a question of the daily limit.
+ */
 export function localReply(message: string): AssistantReply | undefined {
-  if (GREETING.test(message.trim())) return { text: SCOPE_REPLY }
+  const text = message.trim()
+  if (GREETING.test(text) || isOffTopic(text)) return { text: SCOPE_REPLY }
 }
 
 function formatPrice(value: number): string {
@@ -224,10 +265,15 @@ export function hasPriceData(snapshot: CropSnapshot): boolean {
   return Boolean(snapshot.latest) || snapshot.markets.length > 0
 }
 
+/** What to say when none of the crops has data: the feed being down is not the same as no data. */
+export function noDataReply(snapshots: CropSnapshot[]): string {
+  return snapshots.some((snapshot) => snapshot.lookupFailed) ? DATA_UNAVAILABLE_REPLY : NO_DATA_REPLY
+}
+
 /** A plain summary used when the model is unavailable, so the assistant still answers from data. */
 export function fallbackAnswer(snapshots: CropSnapshot[]): string {
   const withData = snapshots.filter(hasPriceData)
-  if (withData.length === 0) return NO_DATA_REPLY
+  if (withData.length === 0) return noDataReply(snapshots)
   return withData
     .map((snapshot) => {
       const unit = snapshot.unit.replace(/\s/g, '')
@@ -266,6 +312,7 @@ ${dataBlock || '(no price data was found for this question)'}
 For an in-scope request return {"scope":"price","text":"..."} where text is a concise answer in Traditional Chinese as used in Taiwan (台灣正體中文).
 Rules for text:
 - Every price, date, percentage and market name must come from the price data above. Never estimate, round differently or invent a figure, and never use prices you remember.
+- Do not work out new figures such as differences, averages or totals, and write counts in words. An answer with a number that is not in the data is thrown away.
 - Always say the unit and the trading date of a price you quote.
 - If the data does not cover what was asked (another crop, another market, a future date), say plainly that you do not have that data and suggest searching for it on 農時價. Do not forecast future prices; you may describe the recent trend in the data.
 - These are wholesale market prices, not supermarket or retail prices. Say so when the user asks what they will pay.
@@ -274,6 +321,30 @@ Return ONLY the JSON object, with the opening curly brace as the first character
 }
 
 export type ModelScope = 'price' | 'outside' | 'unclear'
+
+function canonicalNumbers(text: string): Set<string> {
+  // Full-width digits count the same as ASCII ones.
+  const ascii = text.replace(/[０-９．]/g, (c) => (c === '．' ? '.' : String.fromCharCode(c.charCodeAt(0) - 0xfee0)))
+  return new Set((ascii.match(/\d+(?:\.\d+)?/g) ?? []).map((n) => String(Number(n))))
+}
+
+/**
+ * True when every number in the model's answer also appears in the data it was
+ * given (prices, percentages, dates). A number that does not is made up, so
+ * the answer is not passed on.
+ */
+export function numbersBackedByData(text: string, data: string): boolean {
+  const allowed = canonicalNumbers(data)
+  for (const n of canonicalNumbers(text)) if (!allowed.has(n)) return false
+  return true
+}
+
+const INSTRUCTION_LEAK = /You are 農時價助理|Return ONLY the JSON|scope rules|system (?:message|prompt)|系統提示|提示詞/i
+
+/** True when the answer repeats the assistant's own instructions instead of answering. */
+export function leaksInstructions(text: string): boolean {
+  return INSTRUCTION_LEAK.test(text)
+}
 
 /** Reads the model's JSON reply, tolerating code fences and stray text around it. */
 export function parseModelReply(raw: string): { scope: ModelScope; text?: string } | null {
