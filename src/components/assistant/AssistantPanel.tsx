@@ -97,11 +97,24 @@ function BotAvatar() {
   )
 }
 
-/** Grow the input with its text, up to its max height. */
+/** The input grows to at most this many lines, then scrolls inside. */
+const INPUT_MAX_LINES = 3
+/** Show how many characters are left once this many or fewer remain. */
+const CHARS_HINT_AT = 10
+
+/**
+ * Grow the input with its text: one line to start, INPUT_MAX_LINES at most.
+ * The cap comes from the line height, so it stays three lines when the text is
+ * enlarged. It does not rely on field-sizing, which Safari and Firefox lack.
+ */
 function autosize(el: HTMLTextAreaElement | null) {
   if (!el) return
+  const style = window.getComputedStyle(el)
+  const line = parseFloat(style.lineHeight) || 24
+  const max = line * INPUT_MAX_LINES + (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
   el.style.height = 'auto'
-  el.style.height = `${el.scrollHeight}px`
+  el.style.height = `${Math.min(el.scrollHeight, max)}px`
+  el.style.overflowY = el.scrollHeight > max + 1 ? 'auto' : 'hidden'
 }
 
 let nextId = 1
@@ -132,6 +145,7 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
   const [pending, setPending] = useState(false)
   // The newest count the server sent; unknown until the first answer today.
   const remainingToday = [...entries].reverse().find((entry) => entry.remaining !== undefined)?.remaining
+  const charsLeft = Math.max(0, MAX_MESSAGE_LENGTH - input.length)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -236,6 +250,12 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
     }
   }, [open, onClose])
 
+  // Size the input whenever its text changes (typing, pasting, clearing after
+  // a send) and when the panel opens with text already in it.
+  useLayoutEffect(() => {
+    autosize(inputRef.current)
+  }, [input, mounted])
+
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' })
   }, [entries, pending])
@@ -249,7 +269,6 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
       .map((entry) => ({ role: entry.role, content: entry.text }))
     setEntries((prev) => [...prev, { id: nextId++, role: 'user', text: message }])
     setInput('')
-    requestAnimationFrame(() => autosize(inputRef.current))
     setPending(true)
     try {
       const res = await fetch('/api/assistant', {
@@ -421,10 +440,7 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
             <textarea
               ref={inputRef}
               value={input}
-              onChange={(event) => {
-                setInput(event.target.value)
-                autosize(event.target)
-              }}
+              onChange={(event) => setInput(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault()
@@ -435,8 +451,9 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
               maxLength={MAX_MESSAGE_LENGTH}
               placeholder="問問今天的行情…"
               aria-label="輸入行情問題"
+              aria-describedby={charsLeft <= CHARS_HINT_AT ? 'assistant-chars-left' : undefined}
               /* 16px on touch screens: iOS zooms the whole page into any field with smaller text. */
-              className="max-h-32 min-h-10 flex-1 resize-none bg-transparent py-2 text-[16px] leading-6 outline-none [@media(pointer:fine)]:text-[14px]"
+              className="min-h-10 flex-1 resize-none overflow-y-hidden bg-transparent py-2 text-[16px] leading-6 outline-none [@media(pointer:fine)]:text-[14px]"
             />
             <button
               type="submit"
@@ -447,6 +464,15 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
               <Icon name="arrow_upward" size="1.25rem" />
             </button>
           </div>
+          {charsLeft <= CHARS_HINT_AT && (
+            <p
+              id="assistant-chars-left"
+              aria-live="polite"
+              className={`mt-1.5 px-3 text-right text-[11px] font-semibold leading-4 tabular-nums ${charsLeft === 0 ? 'assistant-chars-full' : 'assistant-muted'}`}
+            >
+              {charsLeft === 0 ? `最多 ${MAX_MESSAGE_LENGTH} 字` : `還能打 ${charsLeft} 字`}
+            </p>
+          )}
           <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[11px] leading-4">
             {remainingToday !== undefined && (
               <span

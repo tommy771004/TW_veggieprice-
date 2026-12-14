@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import * as net from 'node:net'
-import { SCOPE_REPLY } from '../assistantCore.ts'
+import { MAX_MESSAGE_LENGTH, SCOPE_REPLY } from '../assistantCore.ts'
 import * as assistantCore from '../assistantCore.ts'
 import * as quotaCore from './assistantQuotaCore.ts'
 import { DAILY_IP_LIMIT, DAILY_QUESTION_LIMIT, QUOTA_COOKIE_NAME, QUOTA_EXHAUSTED_MESSAGE, signVisitorId, newVisitorId } from './assistantQuotaCore.ts'
@@ -177,7 +177,7 @@ describe('assistant daily quota through /api/assistant', () => {
   it('does not use a question on an invalid or cross-site request', async () => {
     const a = app()
     assert.equal((await a.ask('', { body: { message: '' } })).status, 400)
-    assert.equal((await a.ask('x'.repeat(301))).status, 400)
+    assert.equal((await a.ask('x'.repeat(MAX_MESSAGE_LENGTH + 1))).status, 400)
     assert.equal((await a.ask('高麗菜多少錢', { origin: 'https://evil.test' })).status, 403)
     assert.equal(a.db!.total(), 0)
     assert.equal(a.answers(), 0)

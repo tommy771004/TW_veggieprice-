@@ -69,7 +69,8 @@ export interface AssistantReply {
   remaining?: number
 }
 
-export const MAX_MESSAGE_LENGTH = 300
+/** Longest question, in characters. The input box stops at the same number. */
+export const MAX_MESSAGE_LENGTH = 50
 export const MAX_HISTORY_MESSAGES = 8
 const MAX_HISTORY_CONTENT = 800
 const MAX_NAME_LENGTH = 30

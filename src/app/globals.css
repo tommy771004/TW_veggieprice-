@@ -1547,6 +1547,12 @@
     background: rgba(255, 180, 171, 0.12);
     color: #ffb4ab;
   }
+  .assistant-chars-full {
+    color: #ba1a1a;
+  }
+  html.dark .assistant-chars-full {
+    color: #ffb4ab;
+  }
 
   .assistant-typing span {
     background: var(--as-muted);
