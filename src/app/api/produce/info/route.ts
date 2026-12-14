@@ -5,6 +5,8 @@ import { resolveCountyFromMarketName } from '@/lib/server/marketCountyMap'
 import { getCropBaseInfo } from '@/lib/cropInfo'
 import type { CropInfo } from '@/lib/types'
 
+export const maxDuration = 60
+
 async function resolveOrigin(cropName: string, staticOrigin: string): Promise<string> {
   const { items } = await fetchTraceabilitySummary(cropName, 10)
   if (items.length === 0) return staticOrigin

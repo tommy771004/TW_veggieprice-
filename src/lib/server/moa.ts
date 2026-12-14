@@ -445,21 +445,41 @@ async function fetchMOARecords(
   return allRecords;
 }
 
+interface MOAEndpointFetchOptions {
+  /** 單次 HTTP 請求逾時（預設 FETCH_TIMEOUT_MS）。 */
+  timeoutMs?: number;
+  /** 每頁重試次數（預設 MOA_FETCH_RETRIES）。 */
+  retries?: number;
+  /** 絕對截止時間（Date.now() 毫秒）。超過即放棄，避免 Serverless 函式逾時（504）。 */
+  deadline?: number;
+}
+
 async function fetchMOAEndpointRecords<T extends object>(
   endpoint: string,
   params: URLSearchParams,
   maxPages: number = MAX_PAGES,
+  options: MOAEndpointFetchOptions = {},
 ): Promise<T[]> {
+  const baseTimeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS;
+  const retries = options.retries ?? MOA_FETCH_RETRIES;
+  const deadline = options.deadline;
+
   const fetchPage = async (
     page: number,
   ): Promise<{ records: T[]; hasNext: boolean }> => {
     const pageParams = new URLSearchParams(params);
     if (page > 1) pageParams.set("Page", String(page));
 
+    const remainingMs =
+      deadline !== undefined ? deadline - Date.now() : baseTimeoutMs;
+    if (remainingMs <= 0) {
+      throw new Error(`MOA ${endpoint} skipped: request budget exhausted`);
+    }
+
     const pageController = new AbortController();
     const pageTimer = setTimeout(
       () => pageController.abort(),
-      FETCH_TIMEOUT_MS,
+      Math.min(baseTimeoutMs, remainingMs),
     );
 
     try {
@@ -494,19 +514,28 @@ async function fetchMOAEndpointRecords<T extends object>(
     }
   };
 
-  const { records: firstRecords, hasNext: firstHasNext } = await withRetry(() =>
-    fetchPage(1),
+  const { records: firstRecords, hasNext: firstHasNext } = await withRetry(
+    () => fetchPage(1),
+    retries,
   );
   if (!firstHasNext || maxPages <= 1) return firstRecords;
 
   const allRecords: T[] = [...firstRecords];
   for (let start = 2; start <= maxPages; start += MOA_PAGE_BATCH) {
+    // 有截止時間時，後續分頁是「錦上添花」：時間不夠就回傳已取得的資料。
+    if (deadline !== undefined && deadline - Date.now() <= 0) break;
     const end = Math.min(start + MOA_PAGE_BATCH - 1, maxPages);
-    const batch = await Promise.all(
-      Array.from({ length: end - start + 1 }, (_, i) =>
-        withRetry(() => fetchPage(start + i)),
-      ),
-    );
+    let batch: Array<{ records: T[]; hasNext: boolean }>;
+    try {
+      batch = await Promise.all(
+        Array.from({ length: end - start + 1 }, (_, i) =>
+          withRetry(() => fetchPage(start + i), retries),
+        ),
+      );
+    } catch (err) {
+      if (deadline !== undefined) break;
+      throw err;
+    }
     for (const { records, hasNext } of batch) {
       allRecords.push(...records);
       if (!hasNext) return allRecords;
@@ -956,6 +985,12 @@ export function resolveCountyFromMarketName(marketName: string): string {
   return resolveCountyFromMarketDataset(marketName);
 }
 
+/** 溯源 / 成本查詢的整體時間預算，需小於路由的 maxDuration。 */
+const TRACE_BUDGET_MS = 20000;
+const TRACE_REQUEST_TIMEOUT_MS = 9000;
+const COST_BUDGET_MS = 20000;
+const COST_REQUEST_TIMEOUT_MS = 12000;
+
 // Friendly names for the upstream traceability systems, so the UI never shows raw
 // API endpoint identifiers in the "來源" field.
 const TRACE_SOURCE_LABELS: Record<string, string> = {
@@ -996,46 +1031,90 @@ export async function fetchTraceabilitySummary(
       const records: Array<Record<string, unknown> & { __source?: string }> =
         [];
       let matchedCount = 0;
+      let successCount = 0;
+      let lastError: unknown;
+
+      // 整體時間預算：原本最多 10 次「依序」請求 × 25s 逾時 × 3 次嘗試，
+      // 遠超過 Vercel 函式上限而造成 504。現在同一端點的參數組合平行送出，
+      // 並以單一截止時間約束全部請求。
+      const deadline = Date.now() + TRACE_BUDGET_MS;
+      const fetchOpts: MOAEndpointFetchOptions = {
+        timeoutMs: TRACE_REQUEST_TIMEOUT_MS,
+        retries: 0,
+        deadline,
+      };
+
+      const ingest = (endpoint: string, batch: Record<string, unknown>[]) => {
+        for (const item of batch) {
+          const product = readStringField(item, [
+            "Product",
+            "ProductName",
+            "CropName",
+            "品名",
+            "作物名稱",
+          ]);
+          if (matchesCrop(product)) matchedCount++;
+          records.push({ ...item, __source: endpoint });
+        }
+      };
+
+      const toParams = (query: Record<string, string>) => {
+        const params = new URLSearchParams();
+        Object.entries(query).forEach(([key, value]) => params.set(key, value));
+        return params;
+      };
 
       for (const endpoint of endpoints) {
-        for (const variant of variants) {
-          if (variant.fallback && records.length > 0) {
-            continue;
-          }
+        if (Date.now() >= deadline) break;
 
-          const params = new URLSearchParams();
-          Object.entries(variant.query).forEach(([key, value]) =>
-            params.set(key, value),
-          );
-          let batch: Record<string, unknown>[] = [];
-          try {
-            batch = await fetchMOAEndpointRecords<Record<string, unknown>>(
+        const filtered = variants.filter((v) => !v.fallback);
+        const settled = await Promise.allSettled(
+          filtered.map((variant) =>
+            fetchMOAEndpointRecords<Record<string, unknown>>(
               endpoint,
-              params,
+              toParams(variant.query),
               variant.maxPages,
-            );
-          } catch {
-            // Keep trying other endpoints/parameter variants instead of failing whole API.
-            continue;
+              fetchOpts,
+            ),
+          ),
+        );
+        for (const result of settled) {
+          if (result.status === "fulfilled") {
+            successCount++;
+            ingest(endpoint, result.value);
+          } else {
+            lastError = result.reason;
           }
-          if (batch.length === 0) continue;
-
-          for (const item of batch) {
-            const product = readStringField(item, [
-              "Product",
-              "ProductName",
-              "CropName",
-              "品名",
-              "作物名稱",
-            ]);
-            if (matchesCrop(product)) matchedCount++;
-            records.push({ ...item, __source: endpoint });
-          }
-
-          if (matchedCount >= normalizedLimit) break;
         }
 
         if (matchedCount >= normalizedLimit) break;
+      }
+
+      // Unfiltered fallback can be expensive. Only use it as a last resort.
+      if (records.length === 0 && Date.now() < deadline) {
+        const fallback = variants.find((v) => v.fallback);
+        if (fallback) {
+          for (const endpoint of endpoints) {
+            if (Date.now() >= deadline) break;
+            try {
+              const batch = await fetchMOAEndpointRecords<
+                Record<string, unknown>
+              >(endpoint, toParams(fallback.query), fallback.maxPages, fetchOpts);
+              successCount++;
+              ingest(endpoint, batch);
+              if (records.length > 0) break;
+            } catch (err) {
+              lastError = err;
+            }
+          }
+        }
+      }
+
+      // 所有上游請求都失敗時拋出錯誤，避免把「空結果」快取 6 小時。
+      if (successCount === 0) {
+        throw lastError instanceof Error
+          ? lastError
+          : new Error("MOA traceability upstream unavailable");
       }
 
       const dedup = new Map<string, TraceabilitySummaryItem>();
@@ -1122,18 +1201,37 @@ export async function fetchProductCostInsight(
         {},
       ];
 
+      const deadline = Date.now() + COST_BUDGET_MS;
       let rows: Record<string, unknown>[] = [];
+      let successCount = 0;
+      let lastError: unknown;
       for (const variant of variants) {
+        if (Date.now() >= deadline) break;
         const params = new URLSearchParams();
         Object.entries(variant).forEach(([key, value]) =>
           params.set(key, value),
         );
-        rows = await fetchMOAEndpointRecords<Record<string, unknown>>(
-          "ProductCost",
-          params,
-          3,
-        );
+        try {
+          rows = await fetchMOAEndpointRecords<Record<string, unknown>>(
+            "ProductCost",
+            params,
+            3,
+            { timeoutMs: COST_REQUEST_TIMEOUT_MS, retries: 1, deadline },
+          );
+          successCount++;
+        } catch (err) {
+          // 一個參數組合失敗不代表整個 API 失敗，繼續嘗試下一個。
+          lastError = err;
+          continue;
+        }
         if (rows.length > 0) break;
+      }
+
+      // 全部失敗才拋出（不快取），讓路由回傳降級結果，而非把 null 快取 6 小時。
+      if (successCount === 0) {
+        throw lastError instanceof Error
+          ? lastError
+          : new Error("MOA ProductCost upstream unavailable");
       }
 
       const samples: number[] = [];
