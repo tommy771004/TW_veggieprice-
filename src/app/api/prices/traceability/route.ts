@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { fetchTraceabilitySummary } from '@/lib/server/moa'
 
+// moa.ts 內有 20s 時間預算；這裡留足餘裕避免 FUNCTION_INVOCATION_TIMEOUT (504)。
+export const maxDuration = 60
+
 export async function GET(req: NextRequest) {
   const searchParams = req.nextUrl.searchParams
   const cropName = searchParams.get('crop') || ''
