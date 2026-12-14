@@ -13,6 +13,7 @@ import {
   localReply,
   looksLikePriceQuestion,
   MAX_HISTORY_MESSAGES,
+  MAX_MESSAGE_LENGTH,
   NO_DATA_REPLY,
   numbersBackedByData,
   parseModelReply,
@@ -40,7 +41,8 @@ const CABBAGE: CropSnapshot = {
 
 test('request validation keeps only usable, bounded fields', () => {
   assert.deepEqual(sanitizeAssistantRequest({}), { error: '請輸入問題。' })
-  assert.ok('error' in sanitizeAssistantRequest({ message: 'x'.repeat(301) }))
+  assert.ok('error' in sanitizeAssistantRequest({ message: 'x'.repeat(MAX_MESSAGE_LENGTH + 1) }))
+  assert.ok(!('error' in sanitizeAssistantRequest({ message: '菜'.repeat(MAX_MESSAGE_LENGTH) })))
 
   const history = Array.from({ length: 20 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `q${i}` }))
   const result = sanitizeAssistantRequest({
