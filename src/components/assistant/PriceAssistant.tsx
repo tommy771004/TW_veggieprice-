@@ -50,10 +50,12 @@ export function PriceAssistant() {
         }}
         aria-label="開啟農時價助理"
         aria-haspopup="dialog"
-        className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-4 z-40 flex h-12 items-center gap-1.5 rounded-full bg-primary pl-3 pr-4 text-label-bold font-semibold text-on-primary shadow-elevation-5 transition-opacity hover:opacity-90 md:bottom-8 md:left-6"
+        className="assistant-launcher fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-4 z-40 flex h-12 items-center gap-2 rounded-full pl-1.5 pr-4 text-label-bold font-semibold text-white md:bottom-8 md:left-6"
       >
-        <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: '1.375rem' }}>
-          eco
+        <span className="assistant-launcher-icon flex h-9 w-9 items-center justify-center rounded-full" aria-hidden="true">
+          <span className="material-symbols-outlined" style={{ fontSize: '1.25rem' }}>
+            eco
+          </span>
         </span>
         問行情
       </button>

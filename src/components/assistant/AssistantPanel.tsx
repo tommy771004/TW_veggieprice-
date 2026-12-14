@@ -59,12 +59,49 @@ function viewLabel(view: AssistantView): string | undefined {
   return parts.length > 0 ? parts.join(' · ') : undefined
 }
 
-function suggestionsFor(view: AssistantView): string[] {
+interface Suggestion {
+  icon: string
+  title: string
+  text: string
+}
+
+function suggestionsFor(view: AssistantView): Suggestion[] {
   const subject = viewSubject(view)
   if (subject) {
-    return [`${subject}今天多少錢？`, `哪個市場的${subject}最便宜？`, `${subject}最近一個月是漲還是跌？`]
+    return [
+      { icon: 'sell', title: '今日價格', text: `${subject}今天多少錢？` },
+      { icon: 'storefront', title: '市場比價', text: `哪個市場的${subject}最便宜？` },
+      { icon: 'trending_up', title: '近期走勢', text: `${subject}最近一個月是漲還是跌？` },
+    ]
   }
-  return ['今天高麗菜多少錢？', '香蕉哪個市場最便宜？', '番茄最近是漲還是跌？']
+  return [
+    { icon: 'sell', title: '今日價格', text: '今天高麗菜多少錢？' },
+    { icon: 'storefront', title: '市場比價', text: '香蕉哪個市場最便宜？' },
+    { icon: 'trending_up', title: '近期走勢', text: '番茄最近是漲還是跌？' },
+  ]
+}
+
+function Icon({ name, size = '1.25rem', className = '' }: { name: string; size?: string; className?: string }) {
+  return (
+    <span className={`material-symbols-outlined ${className}`} aria-hidden="true" style={{ fontSize: size }}>
+      {name}
+    </span>
+  )
+}
+
+function BotAvatar() {
+  return (
+    <span className="assistant-avatar mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full" aria-hidden="true">
+      <Icon name="eco" size="1rem" />
+    </span>
+  )
+}
+
+/** Grow the input with its text, up to its max height. */
+function autosize(el: HTMLTextAreaElement | null) {
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${el.scrollHeight}px`
 }
 
 let nextId = 1
@@ -212,6 +249,7 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
       .map((entry) => ({ role: entry.role, content: entry.text }))
     setEntries((prev) => [...prev, { id: nextId++, role: 'user', text: message }])
     setInput('')
+    requestAnimationFrame(() => autosize(inputRef.current))
     setPending(true)
     try {
       const res = await fetch('/api/assistant', {
@@ -242,10 +280,11 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
 
   if (!mounted) return null
   const label = viewLabel(view)
+  const suggestions = suggestionsFor(view)
 
   return createPortal(
-    <div className={`fixed inset-0 z-[110] flex items-end justify-center md:items-center md:p-4 ${open ? '' : 'pointer-events-none'}`}>
-      <div ref={backdropRef} className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} aria-hidden="true" />
+    <div className={`fixed inset-0 z-[110] flex items-end justify-center md:items-center md:p-6 ${open ? '' : 'pointer-events-none'}`}>
+      <div ref={backdropRef} className="absolute inset-0 bg-black/45 backdrop-blur-[6px]" onClick={onClose} aria-hidden="true" />
       <div
         ref={dialogRef}
         role="dialog"
@@ -253,76 +292,139 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
         aria-labelledby="price-assistant-title"
         tabIndex={-1}
         inert={!open}
-        className="relative z-10 flex outline-none h-[85dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-surface text-on-surface shadow-elevation-5 md:h-[70vh] md:max-w-[420px] md:rounded-3xl"
+        className="assistant-sheet relative z-10 flex h-[88dvh] w-full flex-col overflow-hidden rounded-t-[28px] outline-none md:h-[min(720px,82vh)] md:max-w-[440px] md:rounded-[28px]"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-black/5 p-4">
-          <div className="min-w-0">
-            <h2 id="price-assistant-title" className="text-label-bold font-semibold text-primary">農時價助理</h2>
-            <p className="mt-0.5 text-body-sm text-on-surface-variant">
-              {label ? `正在看：${label}` : '只回答批發行情相關問題'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="關閉農時價助理"
-            className="touch-target -mr-2 -mt-2 flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-container"
-          >
-            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: '1.375rem' }}>
-              close
+        {/* Header */}
+        <header className="assistant-header relative px-4 pb-3 pt-2 md:pt-4">
+          <div className="assistant-grabber mx-auto mb-2 h-1 w-9 rounded-full md:hidden" aria-hidden="true" />
+          <div className="flex items-center gap-3">
+            <span className="assistant-avatar flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-2xl" aria-hidden="true">
+              <Icon name="eco" size="1.375rem" />
             </span>
-          </button>
-        </div>
-
-        <div ref={listRef} className="flex-1 space-y-3 overflow-y-auto p-4" aria-live="polite">
-          <p className="max-w-[85%] rounded-2xl rounded-tl-md bg-surface-container px-3 py-2 text-body-sm">{SCOPE_REPLY}</p>
-          {entries.map((entry) =>
-            entry.role === 'user' ? (
-              <p key={entry.id} className="ml-auto max-w-[85%] whitespace-pre-line rounded-2xl rounded-tr-md bg-primary px-3 py-2 text-body-sm text-on-primary">
-                {entry.text}
+            <div className="min-w-0 flex-1">
+              <h2 id="price-assistant-title" className="assistant-title text-[15px] font-semibold leading-5 tracking-tight">
+                農時價助理
+              </h2>
+              <p className="assistant-muted mt-0.5 flex items-center gap-1.5 text-[12px] leading-4">
+                <span className="assistant-live-dot h-1.5 w-1.5 rounded-full" aria-hidden="true" />
+                農業部批發行情 · 即時查詢
               </p>
-            ) : (
-              <div key={entry.id} className="max-w-[85%]">
-                <p className={`whitespace-pre-line rounded-2xl rounded-tl-md px-3 py-2 text-body-sm ${entry.error ? 'bg-red-50 text-red-800 dark:bg-red-950/40 dark:text-red-200' : 'bg-surface-container'}`}>
-                  {entry.text}
-                </p>
-                {entry.sources && entry.sources.length > 0 && (
-                  <p className="mt-1 px-1 text-[11px] text-on-surface-variant">
-                    依據農業部批發行情：{entry.sources.map((source) => `${source.crop}${source.date ? `（${source.date}）` : ''}`).join('、')}
-                  </p>
-                )}
-              </div>
-            ),
-          )}
-          {pending && (
-            <p className="max-w-[85%] rounded-2xl rounded-tl-md bg-surface-container px-3 py-2 text-body-sm text-on-surface-variant">
-              查詢行情中…
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="關閉農時價助理"
+              className="assistant-icon-btn touch-target -mr-1.5 flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full"
+            >
+              <Icon name="close" size="1.375rem" />
+            </button>
+          </div>
+          {label && (
+            <p className="assistant-context mt-3 inline-flex max-w-full items-center gap-1.5 rounded-full py-1 pl-2 pr-3 text-[12px] font-medium leading-4">
+              <Icon name="visibility" size="0.875rem" />
+              <span className="truncate">正在看：{label}</span>
             </p>
           )}
+        </header>
+
+        {/* Conversation */}
+        <div ref={listRef} className="assistant-thread flex-1 overflow-y-auto px-4 py-4" aria-live="polite">
+          {entries.length === 0 ? (
+            <div className="space-y-4">
+              <div className="assistant-welcome rounded-3xl p-4">
+                <p className="assistant-accent flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wider">
+                  <Icon name="lightbulb" size="0.95rem" />
+                  行情小幫手
+                </p>
+                <p className="mt-2 text-[15px] leading-6">{SCOPE_REPLY}</p>
+              </div>
+              <div role="group" aria-label="建議問題" className="space-y-2">
+                <p className="assistant-muted px-1 text-[12px] font-medium">試試這樣問</p>
+                {suggestions.map((suggestion) => (
+                  <button
+                    key={suggestion.text}
+                    type="button"
+                    onClick={() => void ask(suggestion.text)}
+                    disabled={pending}
+                    className="assistant-suggestion flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left disabled:opacity-50"
+                  >
+                    <span className="assistant-suggestion-icon flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl" aria-hidden="true">
+                      <Icon name={suggestion.icon} size="1.125rem" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="assistant-muted block text-[11px] font-medium leading-4">{suggestion.title}</span>
+                      <span className="block truncate text-[14px] leading-5">{suggestion.text}</span>
+                    </span>
+                    <Icon name="arrow_forward" size="1.125rem" className="assistant-muted" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {entries.map((entry) =>
+                entry.role === 'user' ? (
+                  <div key={entry.id} className="assistant-msg-in flex justify-end">
+                    <p className="assistant-bubble-user max-w-[82%] whitespace-pre-line rounded-[20px] rounded-br-md px-3.5 py-2.5 text-[14px] leading-[1.6]">
+                      {entry.text}
+                    </p>
+                  </div>
+                ) : (
+                  <div key={entry.id} className="assistant-msg-in flex items-start gap-2">
+                    <BotAvatar />
+                    <div className="min-w-0 max-w-[85%]">
+                      <div
+                        className={`whitespace-pre-line rounded-[20px] rounded-tl-md px-3.5 py-2.5 text-[14px] leading-[1.65] ${entry.error ? 'assistant-bubble-error flex items-start gap-2' : 'assistant-bubble-bot'}`}
+                      >
+                        {entry.error && <Icon name="error" size="1.125rem" className="mt-0.5 flex-shrink-0" />}
+                        <span>{entry.text}</span>
+                      </div>
+                      {entry.sources && entry.sources.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <span className="sr-only">依據農業部批發行情：</span>
+                          {entry.sources.map((source, index) => (
+                            <span
+                              key={`${source.crop}-${source.date ?? ''}-${index}`}
+                              className="assistant-source inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] leading-4"
+                            >
+                              <Icon name="database" size="0.8rem" />
+                              {source.crop}
+                              {source.date && <span className="opacity-75">· {source.date}</span>}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ),
+              )}
+              {pending && (
+                <div className="assistant-msg-in flex items-start gap-2">
+                  <BotAvatar />
+                  <div className="assistant-bubble-bot flex items-center gap-2 rounded-[20px] rounded-tl-md px-3.5 py-3">
+                    <span className="assistant-typing flex items-center gap-1" aria-hidden="true">
+                      <span className="h-1.5 w-1.5 rounded-full" />
+                      <span className="h-1.5 w-1.5 rounded-full" />
+                      <span className="h-1.5 w-1.5 rounded-full" />
+                    </span>
+                    <span className="assistant-muted text-[13px]">查詢行情中…</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
-        {entries.length === 0 && (
-          <div className="flex flex-wrap gap-2 px-4 pb-2" role="group" aria-label="建議問題">
-            {suggestionsFor(view).map((suggestion) => (
-              <button
-                key={suggestion}
-                type="button"
-                onClick={() => void ask(suggestion)}
-                disabled={pending}
-                className="rounded-full bg-primary/10 px-3 py-1.5 text-body-sm text-primary transition-colors hover:bg-primary/15 disabled:opacity-50"
-              >
-                {suggestion}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <form onSubmit={onSubmit} className="border-t border-black/5 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
-          <div className="flex items-end gap-2">
+        {/* Composer */}
+        <form onSubmit={onSubmit} className="px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3" style={{ borderTop: '1px solid var(--as-line)' }}>
+          <div className="assistant-composer flex items-end gap-2 rounded-[22px] p-1.5 pl-4">
             <textarea
               ref={inputRef}
               value={input}
-              onChange={(event) => setInput(event.target.value)}
+              onChange={(event) => {
+                setInput(event.target.value)
+                autosize(event.target)
+              }}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault()
@@ -331,30 +433,31 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
               }}
               rows={1}
               maxLength={MAX_MESSAGE_LENGTH}
-              placeholder="例如：高麗菜今天哪個市場最便宜？"
+              placeholder="問問今天的行情…"
               aria-label="輸入行情問題"
               /* 16px on touch screens: iOS zooms the whole page into any field with smaller text. */
-              className="max-h-28 min-h-11 flex-1 resize-none rounded-2xl bg-surface-container px-3 py-2.5 text-[16px] leading-6 outline-none focus:ring-2 focus:ring-primary/40 [@media(pointer:fine)]:text-body-sm"
+              className="max-h-32 min-h-10 flex-1 resize-none bg-transparent py-2 text-[16px] leading-6 outline-none [@media(pointer:fine)]:text-[14px]"
             />
             <button
               type="submit"
               disabled={pending || !input.trim()}
               aria-label="送出問題"
-              className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-primary text-on-primary transition-opacity hover:opacity-90 disabled:opacity-40"
+              className="assistant-send flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full"
             >
-              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: '1.25rem' }}>
-                arrow_upward
-              </span>
+              <Icon name="arrow_upward" size="1.25rem" />
             </button>
           </div>
-          <p className="mt-1.5 px-1 text-[11px] text-on-surface-variant">
+          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[11px] leading-4">
             {remainingToday !== undefined && (
-              <span className="font-medium text-on-surface">
-                {remainingToday > 0 ? `今天還可以問 ${remainingToday} 題。` : '今天的提問次數已用完，明天再來。'}
+              <span
+                className={`assistant-quota inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${remainingToday > 0 ? '' : 'assistant-quota--empty'}`}
+              >
+                <Icon name={remainingToday > 0 ? 'check_circle' : 'schedule'} size="0.8rem" />
+                {remainingToday > 0 ? `今天還可以問 ${remainingToday} 題` : '今天的提問次數已用完，明天再來'}
               </span>
             )}
-            價格為批發市場均價，不是零售價。資料來源：農業部農產品交易行情。
-          </p>
+            <span className="assistant-muted">價格為批發市場均價，非零售價 · 資料來源：農業部</span>
+          </div>
         </form>
       </div>
     </div>,
