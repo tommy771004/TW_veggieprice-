@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Dispatch, FormEvent, RefObject, SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
+import Link from 'next/link'
 import {
   MAX_HISTORY_MESSAGES,
   MAX_MESSAGE_LENGTH,
@@ -10,6 +11,7 @@ import {
   type AssistantReply,
   type AssistantView,
 } from '@/lib/assistantCore'
+import { cropPageHref } from '@/lib/cropLinks'
 import {
   CLOSE_FALLBACK_EASING,
   CLOSE_SPRING,
@@ -401,16 +403,46 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
                       {entry.sources && entry.sources.length > 0 && (
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                           <span className="sr-only">依據農業部批發行情：</span>
-                          {entry.sources.map((source, index) => (
-                            <span
-                              key={`${source.crop}-${source.date ?? ''}-${index}`}
-                              className="assistant-source inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] leading-4"
+                          {entry.sources.map((source, index) => {
+                            const key = `${source.crop}-${source.date ?? ''}-${index}`
+                            const href = cropPageHref(source.crop)
+                            const label = (
+                              <>
+                                <Icon name="database" size="0.8rem" />
+                                {source.crop}
+                                {source.date && <span className="opacity-75">· {source.date}</span>}
+                              </>
+                            )
+                            // Each crop opens its own page; the panel closes so the page shows.
+                            return href ? (
+                              <Link
+                                key={key}
+                                href={href}
+                                prefetch={false}
+                                onClick={onClose}
+                                className="assistant-source assistant-source-link inline-flex min-h-7 items-center gap-1 rounded-full py-0.5 pl-2 pr-1.5 text-[11px] leading-4"
+                              >
+                                {label}
+                                <span className="sr-only">行情頁</span>
+                                <Icon name="chevron_right" size="0.85rem" />
+                              </Link>
+                            ) : (
+                              <span key={key} className="assistant-source inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] leading-4">
+                                {label}
+                              </span>
+                            )
+                          })}
+                          {entry.sources.length === 1 && cropPageHref(entry.sources[0].crop, true) && (
+                            <Link
+                              href={cropPageHref(entry.sources[0].crop, true) as string}
+                              prefetch={false}
+                              onClick={onClose}
+                              className="assistant-trend-link inline-flex min-h-7 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium leading-4"
                             >
-                              <Icon name="database" size="0.8rem" />
-                              {source.crop}
-                              {source.date && <span className="opacity-75">· {source.date}</span>}
-                            </span>
-                          ))}
+                              <Icon name="monitoring" size="0.85rem" />
+                              看完整走勢
+                            </Link>
+                          )}
                         </div>
                       )}
                     </div>
