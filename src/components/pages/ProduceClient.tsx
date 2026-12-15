@@ -41,6 +41,7 @@ import { summarizeHistory } from '@/lib/historySummary'
 import { getPriceUnit } from '@/lib/priceUnit'
 import { getUserPreferences } from '@/lib/preferences'
 import { usePublishAssistantView } from '@/lib/client/assistantView'
+import { PRICE_TREND_ANCHOR } from '@/lib/cropLinks'
 import {
   groupMarketsByRegion,
   hasMultipleRegions,
@@ -878,7 +879,7 @@ export function ProduceClient({
         </section>
 
         <section className="grid gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(18rem,0.85fr)]">
-          <div className="section-shell">
+          <div id={PRICE_TREND_ANCHOR} className="section-shell scroll-mt-24">
             <div className="flex justify-between items-start sm:items-center flex-col sm:flex-row gap-4 mb-6">
               <div className="flex flex-col gap-1">
                 <p className="section-kicker">Trend desk</p>
