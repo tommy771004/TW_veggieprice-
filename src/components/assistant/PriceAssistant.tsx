@@ -10,7 +10,7 @@ import type { ChatEntry } from './AssistantPanel'
 // The panel (and its chat code) loads only after the first tap.
 const AssistantPanel = lazy(() => import('./AssistantPanel'))
 
-/** What the page is, when the page itself published nothing (home, a market page). */
+/** What the page is, when the page itself published nothing (home, a market page, the seasonal pages). */
 function viewFromPath(pathname: string | null): AssistantView {
   if (!pathname || pathname === '/') return { page: 'home' }
   const market = pathname.match(/^\/market\/([^/]+)/)
@@ -21,7 +21,11 @@ function viewFromPath(pathname: string | null): AssistantView {
       return { page: 'market' }
     }
   }
+  if (pathname.startsWith('/market')) return { page: 'market' }
   if (pathname.startsWith('/watchlist')) return { page: 'watchlist' }
+  if (pathname.startsWith('/seasonal')) return { page: 'seasonal' }
+  if (pathname.startsWith('/healthy-basket')) return { page: 'healthy-basket' }
+  if (pathname.startsWith('/insights')) return { page: 'insights' }
   return { page: 'other' }
 }
 

@@ -5,6 +5,7 @@ import { m, AnimatePresence } from 'framer-motion'
 import { fetchMarketRestDays, fetchMarketWeatherRisk, fetchMarketWeatherForecast } from '@/lib/api'
 import { isAggregateMarket } from '@/lib/constants'
 import type { MarketRestDay, MarketWeatherRiskSummary, MarketWeatherForecast } from '@/lib/types'
+import { usePublishAssistantView } from '@/lib/client/assistantView'
 
 /** YYYY-MM-DD in Asia/Taipei, independent of the runtime's time zone. */
 function taipeiDateKey(now: number = Date.now()): string {
@@ -13,6 +14,8 @@ function taipeiDateKey(now: number = Date.now()): string {
 
 export function InsightsClient() {
   const [market, setMarket] = useState('台北一')
+  // The assistant answers 休市 questions about the market picked here.
+  usePublishAssistantView({ page: 'insights', market })
   const [restDays, setRestDays] = useState<MarketRestDay[]>([])
   const [weatherRisk, setWeatherRisk] = useState<MarketWeatherRiskSummary | null>(null)
   const [forecast, setForecast] = useState<MarketWeatherForecast | null>(null)
