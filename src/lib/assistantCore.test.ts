@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  asksAboutMarketOverall,
+  asksAboutRestDays,
+  asksAboutSeason,
   asksAboutWatchlist,
   buildSystemPrompt,
   cropsForQuestion,
@@ -8,16 +11,22 @@ import {
   fallbackAnswer,
   findCropsInText,
   findMarketInText,
+  formatMarketOverview,
+  formatRestDays,
   formatSnapshot,
   isOffTopic,
   leaksInstructions,
   localReply,
   looksLikePriceQuestion,
+  marketOverviewAnswer,
   MAX_HISTORY_MESSAGES,
   MAX_MESSAGE_LENGTH,
   NO_DATA_REPLY,
   numbersBackedByData,
   parseModelReply,
+  restDaysAnswer,
+  sanitizeView,
+  wantsSeasonalList,
   sanitizeAssistantRequest,
   sanitizeWatchlist,
   WATCHLIST_EMPTY_REPLY,
@@ -198,4 +207,83 @@ test('the system prompt lists the watchlist only when there is one', () => {
   const base = { today: '2026-12-15', view: { page: 'watchlist' as const }, dataBlock: '' }
   assert.doesNotMatch(buildSystemPrompt(base), /watchlist \(關注清單\)/)
   assert.match(buildSystemPrompt({ ...base, watchlist: ['番茄', '香蕉'] }), /watchlist \(關注清單\): \["番茄","香蕉"\]/)
+})
+
+test('the seasonal, insights and healthy-basket pages are kept as pages', () => {
+  for (const page of ['seasonal', 'insights', 'healthy-basket'] as const) assert.equal(sanitizeView({ page }).page, page)
+  assert.equal(sanitizeView({ page: 'admin' }).page, 'other')
+})
+
+test('season, rest-day and market-wide questions are recognised', () => {
+  for (const q of ['這個月盛產什麼', '當季蔬果哪個便宜', '現在是產季嗎']) assert.ok(asksAboutSeason(q), q)
+  for (const q of ['高麗菜多少錢', '這個月台北一哪些漲最多']) assert.ok(!asksAboutSeason(q), q)
+  for (const q of ['台北一哪天休市', '明天有開市嗎', '過年有營業嗎']) assert.ok(asksAboutRestDays(q), q)
+  assert.ok(!asksAboutRestDays('高麗菜多少錢'))
+  for (const q of ['今天哪些菜漲最多', '什麼最便宜', '成交最多的是']) assert.ok(asksAboutMarketOverall(q), q)
+  for (const q of ['台北一在哪裡', '當季蔬菜怎麼煮']) assert.ok(!asksAboutMarketOverall(q), q)
+})
+
+test('the 當季 list is wanted only when the question or page calls for it', () => {
+  assert.ok(wantsSeasonalList('這個月盛產什麼', { page: 'home' }))
+  assert.ok(wantsSeasonalList('哪個最便宜', { page: 'seasonal' }))
+  assert.ok(wantsSeasonalList('哪個最便宜', { page: 'healthy-basket' }))
+  assert.ok(!wantsSeasonalList('哪個最便宜', { page: 'home' }))
+  assert.ok(!wantsSeasonalList('現在是產季嗎', { page: 'produce', crop: '番茄' }))
+  assert.ok(!wantsSeasonalList('台北一哪天休市', { page: 'seasonal' }))
+  assert.ok(!wantsSeasonalList('當季蔬菜怎麼煮', { page: 'seasonal' }))
+  assert.ok(wantsSeasonalList('那哪個跌最多', { page: 'home' }, [{ role: 'user', content: '這個月盛產什麼' }]))
+})
+
+test('crop lookup uses the 當季 list when asked, after named crops and the watchlist', () => {
+  const names = ['高麗菜', '番茄']
+  const seasonal = ['白蘿蔔', '花椰菜']
+  assert.deepEqual(cropsForQuestion('當季哪個最便宜', { page: 'home' }, names, [], [], seasonal), seasonal)
+  assert.deepEqual(cropsForQuestion('當季的高麗菜呢', { page: 'home' }, names, [], [], seasonal), ['高麗菜'])
+  assert.deepEqual(cropsForQuestion('我關注的當季的呢', { page: 'home' }, names, [], ['番茄'], seasonal), ['番茄'])
+  assert.deepEqual(cropsForQuestion('現在是產季嗎', { page: 'produce', crop: '番茄' }, names, [], [], seasonal), ['番茄'])
+  assert.deepEqual(cropsForQuestion('哪個最便宜', { page: 'seasonal' }, names, [], [], seasonal), seasonal)
+  assert.equal(cropsForQuestion('盛產', { page: 'home' }, names, [], [], Array.from({ length: 9 }, (_, i) => `菜${i}`)).length, 6)
+})
+
+test('a market overview lists each part with its unit and trading dates', () => {
+  const overview = {
+    market: '台北一',
+    date: '2026-12-10',
+    prevDate: '2026-12-09',
+    up: [{ crop: '甘藍', avgPrice: 28.4, changePct: 12.5 }],
+    down: [{ crop: '胡瓜', avgPrice: 33.6, changePct: -9.4 }],
+    cheapest: [{ crop: '蘿蔔', avgPrice: 15, changePct: null }],
+    busiest: [],
+  }
+  const block = formatMarketOverview(overview)
+  assert.match(block, /【台北一市場總覽】最新交易日 2026-12-10，與前一交易日 2026-12-09 比較；.*元\/公斤/)
+  assert.match(block, /漲幅最大：\n- 甘藍：28\.4（漲 12\.5%）/)
+  assert.match(block, /跌幅最大：\n- 胡瓜：33\.6（跌 9\.4%）/)
+  assert.match(block, /- 蘿蔔：15（無前一交易日可比）/)
+  assert.doesNotMatch(block, /成交量最大/)
+  const answer = marketOverviewAnswer(overview)
+  assert.match(answer, /台北一最新交易日是 2026-12-10/)
+  assert.ok(numbersBackedByData(answer, block), 'the plain answer uses only figures in the data')
+})
+
+test('rest days say none, list them, or say the lookup failed', () => {
+  const base = { market: '台北一', from: '2026-12-15', to: '2026-12-29' }
+  assert.match(formatRestDays({ ...base, days: [] }), /沒有公告的休市日/)
+  assert.match(formatRestDays({ ...base, days: [{ date: '2026-12-20', note: '蔬果' }, { date: '2026-12-27' }] }), /2026-12-20（蔬果）、2026-12-27/)
+  assert.match(formatRestDays({ ...base, days: [], lookupFailed: true }), /暫時讀不到/)
+  assert.match(restDaysAnswer({ ...base, days: [] }), /台北一在 2026-12-15 至 2026-12-29 沒有公告的休市日/)
+  assert.match(restDaysAnswer({ ...base, days: [], lookupFailed: true }), /暫時讀不到/)
+})
+
+test('short market names drop 區 and 鄉 too', () => {
+  const markets = ['台北一', '三重區', '永靖鄉', '西螺鎮']
+  assert.equal(findMarketInText('三重今天什麼便宜', markets), '三重區')
+  assert.equal(findMarketInText('永靖的行情', markets), '永靖鄉')
+  assert.equal(findMarketInText('西螺休市嗎', markets), '西螺鎮')
+})
+
+test('the system prompt lists the 當季 list only when there is one', () => {
+  const base = { today: '2026-12-15', view: { page: 'seasonal' as const }, dataBlock: '' }
+  assert.doesNotMatch(buildSystemPrompt(base), /當季 list on 農時價/)
+  assert.match(buildSystemPrompt({ ...base, seasonal: ['高麗菜'] }), /當季 list on 農時價.*\["高麗菜"\]/)
 })

@@ -24,6 +24,7 @@ import {
 } from '@/lib/client/assistantMotion'
 import { getWatchlist } from '@/lib/watchlist'
 import type { WatchlistItem } from '@/lib/types'
+import { isAggregateMarket } from '@/lib/constants'
 
 export interface ChatEntry {
   id: number
@@ -86,6 +87,40 @@ function watchlistNames(): string[] {
     .slice(0, MAX_WATCHLIST_NAMES)
 }
 
+/** Seasonal and healthy-basket pages: questions about this month's 當季 list. */
+const SEASONAL_SUGGESTIONS: Suggestion[] = [
+  { icon: 'eco', title: '當季盛產', text: '這個月盛產什麼？' },
+  { icon: 'sell', title: '當季省錢', text: '當季蔬果今天哪個最便宜？' },
+  { icon: 'trending_up', title: '當季走勢', text: '當季蔬果最近是漲還是跌？' },
+]
+
+const BASKET_SUGGESTIONS: Suggestion[] = [
+  { icon: 'shopping_basket', title: '當季食材', text: '當季食材今天哪個最便宜？' },
+  { icon: 'eco', title: '當季盛產', text: '這個月盛產什麼？' },
+  { icon: 'storefront', title: '市場比價', text: '當季蔬果哪個市場最便宜？' },
+]
+
+/** One named market (台北一), not 全部市場 or 全國平均. */
+function namedMarket(view: AssistantView): string | undefined {
+  return view.market && !isAggregateMarket(view.market) ? view.market : undefined
+}
+
+function marketSuggestions(market: string): Suggestion[] {
+  return [
+    { icon: 'trending_up', title: '今日漲幅', text: `${market}今天哪些菜漲最多？` },
+    { icon: 'trending_down', title: '今日跌幅', text: `${market}今天哪些菜跌最多？` },
+    { icon: 'calendar_month', title: '休市日', text: `${market}這兩週哪天休市？` },
+  ]
+}
+
+function restDaySuggestions(market: string): Suggestion[] {
+  return [
+    { icon: 'calendar_month', title: '休市日', text: `${market}這兩週哪天休市？` },
+    { icon: 'event', title: '明天開市', text: `${market}明天有開市嗎？` },
+    { icon: 'trending_up', title: '今日漲幅', text: `${market}今天哪些菜漲最多？` },
+  ]
+}
+
 function suggestionsFor(view: AssistantView, followsCrops: boolean): Suggestion[] {
   if (view.page === 'watchlist') return WATCHLIST_SUGGESTIONS
   const subject = viewSubject(view)
@@ -96,6 +131,11 @@ function suggestionsFor(view: AssistantView, followsCrops: boolean): Suggestion[
       { icon: 'trending_up', title: '近期走勢', text: `${subject}最近一個月是漲還是跌？` },
     ]
   }
+  if (view.page === 'seasonal') return SEASONAL_SUGGESTIONS
+  if (view.page === 'healthy-basket') return BASKET_SUGGESTIONS
+  // 全部市場 on the insights page: offer the default market's calendar.
+  if (view.page === 'insights') return restDaySuggestions(namedMarket(view) ?? '台北一')
+  if (view.page === 'market') return marketSuggestions(namedMarket(view) ?? '台北一')
   return [
     followsCrops
       ? { icon: 'favorite', title: '我的關注', text: '我關注的今天哪個漲最多？' }

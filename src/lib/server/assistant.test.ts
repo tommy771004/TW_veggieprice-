@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import * as assistantCore from '../assistantCore.ts'
-import { NO_DATA_REPLY, SCOPE_REPLY, WATCHLIST_EMPTY_REPLY, type AssistantRequest, type AssistantView } from '../assistantCore.ts'
+import {
+  NO_DATA_REPLY,
+  REST_DAYS_NEED_MARKET_REPLY,
+  SCOPE_REPLY,
+  WATCHLIST_EMPTY_REPLY,
+  type AssistantRequest,
+  type AssistantView,
+  type MarketOverview,
+  type RestDaysInfo,
+} from '../assistantCore.ts'
 import * as constants from '../constants.ts'
 import * as cropInfo from '../cropInfo.ts'
 import * as crops from '../crops.ts'
 import * as historySummary from '../historySummary.ts'
+import * as marketDirectory from '../marketDirectory.ts'
 import * as marketRegion from '../marketRegion.ts'
 import * as moaCropNames from '../moaCropNames.ts'
 import * as priceUnit from '../priceUnit.ts'
@@ -25,6 +35,13 @@ interface Fakes {
   /** Throw from the data layer, as when the MOA feed is down. */
   dataDown?: boolean
   model?: (messages: ModelMessages) => string | Promise<string>
+  /** This month's 當季 list as the seasonal page shows it. */
+  seasonal?: string[]
+  /** A market's latest trading day, by market; missing means no recent trades. */
+  overviews?: Record<string, MarketOverview>
+  /** A market's coming rest days, by market; missing means none announced. */
+  restDays?: Record<string, Array<{ date: string; note?: string }>>
+  restDaysDown?: boolean
 }
 
 const TODAY = '2026-12-11'
@@ -42,6 +59,7 @@ const CABBAGE_HISTORY: History = [
 
 function assistant(fakes: Fakes = {}) {
   const lookups: Array<{ kind: 'quotes' | 'history'; crop: string; market?: string }> = []
+  const context: Array<{ kind: 'seasonal' | 'overview' | 'restDays'; market?: string }> = []
   const modelCalls: ModelMessages[] = []
   const records = fakes.records ?? { 高麗菜: CABBAGE_RECORDS }
   const history = fakes.history ?? { 高麗菜: CABBAGE_HISTORY }
@@ -54,6 +72,23 @@ function assistant(fakes: Fakes = {}) {
     '@/lib/constants': constants,
     '@/lib/marketRegion': marketRegion,
     '@/lib/historySummary': historySummary,
+    '@/lib/marketDirectory': marketDirectory,
+    '@/lib/server/assistantContext': {
+      loadSeasonalCropNames: async () => {
+        context.push({ kind: 'seasonal' })
+        return fakes.seasonal ?? ['高麗菜', '白蘿蔔', '花椰菜']
+      },
+      loadMarketOverview: async (market: string) => {
+        context.push({ kind: 'overview', market })
+        return fakes.overviews?.[market] ?? null
+      },
+      loadRestDays: async (market: string): Promise<RestDaysInfo> => {
+        context.push({ kind: 'restDays', market })
+        const base = { market, from: TODAY, to: '2026-12-25' }
+        if (fakes.restDaysDown) return { ...base, days: [], lookupFailed: true }
+        return { ...base, days: fakes.restDays?.[market] ?? [] }
+      },
+    },
     '@/lib/moaCropNames': moaCropNames,
     '@/lib/priceUnit': priceUnit,
     '@/lib/produceCategory': produceCategory,
@@ -87,7 +122,7 @@ function assistant(fakes: Fakes = {}) {
     watchlist: string[] = [],
   ) =>
     mod.answerPriceQuestion({ message, view, history, watchlist }, apiKey).then((reply) => JSON.parse(JSON.stringify(reply)) as assistantCore.AssistantReply)
-  return { ask, lookups, modelCalls }
+  return { ask, lookups, modelCalls, context }
 }
 
 const systemPromptOf = (messages: ModelMessages) => messages.find((m) => m.role === 'system')?.content ?? ''
@@ -308,5 +343,162 @@ describe('assistant and the visitor\'s watchlist', () => {
     const app = assistant({ model: async () => '{"scope":"price","text":"高麗菜 2026-12-10 均價 27 元/公斤。"}' })
     await app.ask('高麗菜今天多少錢', { page: 'home' }, [], 'key', ['番茄', '香蕉'])
     assert.doesNotMatch(systemPromptOf(app.modelCalls[0]), /關注清單|番茄|香蕉/)
+  })
+})
+
+const TAIPEI1_OVERVIEW: MarketOverview = {
+  market: '台北一',
+  date: '2026-12-10',
+  prevDate: '2026-12-09',
+  up: [{ crop: '甘藍', avgPrice: 28.4, changePct: 12.5 }, { crop: '蘿蔔', avgPrice: 15.2, changePct: 8.1 }],
+  down: [{ crop: '胡瓜', avgPrice: 33.6, changePct: -9.4 }],
+  cheapest: [{ crop: '蘿蔔', avgPrice: 15.2, changePct: 8.1 }],
+  busiest: [{ crop: '甘藍', avgPrice: 28.4, changePct: 12.5 }],
+}
+
+describe('assistant on the market, seasonal, healthy-basket and insights pages', () => {
+  const KEY = 'test-key'
+
+  it('on the seasonal page, a price question with no crop looks up this month\'s 當季 list', async () => {
+    const app = assistant({ seasonal: ['高麗菜', '白蘿蔔'] })
+    const reply = await app.ask('哪個最便宜？', { page: 'seasonal' })
+    assert.deepEqual(app.context, [{ kind: 'seasonal' }])
+    assert.deepEqual(app.lookups.filter((l) => l.kind === 'quotes').map((l) => l.crop), ['高麗菜', '白蘿蔔'])
+    assert.match(reply.text, /當季作物：高麗菜、白蘿蔔/)
+    assert.match(reply.text, /27/)
+    assert.deepEqual(reply.sources, [{ crop: '高麗菜', date: '2026-12-10' }])
+  })
+
+  it('looks up at most six 當季 crops', async () => {
+    const app = assistant({ seasonal: Array.from({ length: 9 }, (_, i) => `菜${i}`) })
+    await app.ask('這個月盛產什麼？')
+    assert.equal(app.lookups.filter((l) => l.kind === 'quotes').length, 6)
+  })
+
+  it('gives the model the 當季 list when asked what is in season', async () => {
+    const app = assistant({ seasonal: ['高麗菜', '白蘿蔔'], model: () => '{"scope":"price","text":"這個月盛產高麗菜。"}' })
+    await app.ask('這個月盛產什麼？', { page: 'home' }, [], KEY)
+    assert.match(systemPromptOf(app.modelCalls[0]), /當季 list on 農時價.*\["高麗菜","白蘿蔔"\]/)
+  })
+
+  it('on the healthy-basket page uses the 當季 list for a price question too', async () => {
+    const app = assistant()
+    await app.ask('當季食材今天哪個最便宜？', { page: 'healthy-basket' })
+    assert.deepEqual(app.context, [{ kind: 'seasonal' }])
+  })
+
+  it('a named crop wins over the 當季 list, and the list is not read', async () => {
+    const app = assistant()
+    await app.ask('高麗菜多少錢', { page: 'seasonal' })
+    assert.deepEqual(app.context, [])
+    assert.deepEqual(app.lookups.filter((l) => l.kind === 'quotes').map((l) => l.crop), ['高麗菜'])
+  })
+
+  it('on a crop\'s page, an in-season question is about that crop, not the list', async () => {
+    const app = assistant({ records: { 番茄: CABBAGE_RECORDS }, history: { 番茄: CABBAGE_HISTORY } })
+    await app.ask('現在是產季嗎？', { page: 'produce', crop: '番茄' })
+    assert.deepEqual(app.context, [])
+    assert.deepEqual(app.lookups.filter((l) => l.kind === 'quotes').map((l) => l.crop), ['番茄'])
+  })
+
+  it('an ordinary question on the home page reads no page context', async () => {
+    const app = assistant()
+    await app.ask('高麗菜今天多少錢？')
+    assert.deepEqual(app.context, [])
+  })
+
+  it('a follow-up keeps using the 當季 list', async () => {
+    const app = assistant({ seasonal: ['高麗菜'] })
+    const history = [{ role: 'user' as const, content: '這個月盛產什麼？' }, { role: 'assistant' as const, content: '高麗菜。' }]
+    await app.ask('那哪個跌最多？', { page: 'home' }, history)
+    assert.deepEqual(app.lookups.filter((l) => l.kind === 'quotes').map((l) => l.crop), ['高麗菜'])
+  })
+
+  it('on a market page, "哪些菜漲最多" reads that market\'s latest trading day', async () => {
+    const app = assistant({ overviews: { 台北一: TAIPEI1_OVERVIEW } })
+    const reply = await app.ask('今天哪些菜漲最多？', { page: 'market', market: '台北一' })
+    assert.deepEqual(app.context, [{ kind: 'overview', market: '台北一' }])
+    assert.equal(app.lookups.length, 0)
+    assert.match(reply.text, /台北一最新交易日是 2026-12-10/)
+    assert.match(reply.text, /漲最多：甘藍 28\.4（漲 12\.5%）/)
+    assert.match(reply.text, /元\/公斤/)
+  })
+
+  it('a market named in the question counts on any page, short names included', async () => {
+    const app = assistant()
+    await app.ask('三重今天什麼最便宜？')
+    assert.deepEqual(app.context, [{ kind: 'overview', market: '三重區' }])
+  })
+
+  it('says when a market has no recent trades instead of refusing', async () => {
+    const reply = await assistant().ask('今天哪些菜漲最多？', { page: 'market', market: '台東市' })
+    assert.match(reply.text, /台東市最近沒有成交紀錄/)
+  })
+
+  it('the model gets the market overview as data, and its figures pass the check', async () => {
+    const text = '台北一 2026-12-10 漲最多的是甘藍，均價 28.4 元/公斤，漲 12.5%。'
+    const app = assistant({ overviews: { 台北一: TAIPEI1_OVERVIEW }, model: () => JSON.stringify({ scope: 'price', text }) })
+    const reply = await app.ask('今天哪些菜漲最多？', { page: 'market', market: '台北一' }, [], KEY)
+    assert.match(systemPromptOf(app.modelCalls[0]), /【台北一市場總覽】最新交易日 2026-12-10/)
+    assert.equal(reply.text, text)
+  })
+
+  it('a crop question on a market page stays about the crop', async () => {
+    const app = assistant({ overviews: { 台北一: TAIPEI1_OVERVIEW } })
+    await app.ask('高麗菜多少錢？', { page: 'market', market: '台北一' })
+    assert.deepEqual(app.context, [])
+  })
+
+  it('on the insights page, an open-or-closed question reads the picked market\'s rest days', async () => {
+    const app = assistant({ restDays: { 台北一: [{ date: '2026-12-14', note: '蔬果' }, { date: '2026-12-21' }] } })
+    const reply = await app.ask('明天有開市嗎？', { page: 'insights', market: '台北一' })
+    assert.deepEqual(app.context, [{ kind: 'restDays', market: '台北一' }])
+    assert.match(reply.text, /台北一在 2026-12-11 至 2026-12-25 公告的休市日：2026-12-14（蔬果）、2026-12-21/)
+  })
+
+  it('reads the rest days of a market named in the question', async () => {
+    const app = assistant()
+    const reply = await app.ask('西螺這兩週哪天休市？')
+    assert.deepEqual(app.context, [{ kind: 'restDays', market: '西螺鎮' }])
+    assert.match(reply.text, /西螺鎮在 2026-12-11 至 2026-12-25 沒有公告的休市日/)
+  })
+
+  it('says the rest days could not be read, not that there are none, when the lookup fails', async () => {
+    const reply = await assistant({ restDaysDown: true }).ask('台北一哪天休市？')
+    assert.match(reply.text, /暫時讀不到/)
+    assert.doesNotMatch(reply.text, /沒有公告/)
+  })
+
+  it('asks which market when a rest-day question has none, and reads nothing', async () => {
+    for (const view of [{ page: 'home' as const }, { page: 'insights' as const, market: '全部市場' }]) {
+      const app = assistant()
+      const reply = await app.ask('下週哪天休市？', view, [], KEY)
+      assert.equal(reply.text, REST_DAYS_NEED_MARKET_REPLY)
+      assert.deepEqual(app.context, [])
+      assert.equal(app.modelCalls.length, 0)
+    }
+  })
+
+  it('a follow-up to a rest-day question keeps the market', async () => {
+    const app = assistant()
+    const history = [{ role: 'user' as const, content: '台北一這週哪天休市？' }, { role: 'assistant' as const, content: '沒有。' }]
+    await app.ask('那下週呢？', { page: 'home' }, history)
+    assert.deepEqual(app.context, [{ kind: 'restDays', market: '台北一' }])
+  })
+
+  it('the model gets the rest days as data', async () => {
+    const app = assistant({ restDays: { 台北一: [{ date: '2026-12-14' }] }, model: () => '{"scope":"price","text":"台北一 2026-12-14 休市。"}' })
+    const reply = await app.ask('台北一哪天休市？', { page: 'home' }, [], KEY)
+    assert.match(systemPromptOf(app.modelCalls[0]), /【台北一休市日】2026-12-11 至 2026-12-25公告的休市日：2026-12-14/)
+    assert.equal(reply.text, '台北一 2026-12-14 休市。')
+  })
+
+  it('an off-topic question on these pages is refused before anything is read', async () => {
+    for (const view of [{ page: 'seasonal' as const }, { page: 'market' as const, market: '台北一' }, { page: 'insights' as const, market: '台北一' }]) {
+      const app = assistant()
+      const reply = await app.ask('當季蔬菜怎麼煮？', view)
+      assert.equal(reply.text, SCOPE_REPLY)
+      assert.deepEqual(app.context, [])
+    }
   })
 })
