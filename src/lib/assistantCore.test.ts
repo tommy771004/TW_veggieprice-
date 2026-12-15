@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  asksAboutWatchlist,
   buildSystemPrompt,
   cropsForQuestion,
   DATA_UNAVAILABLE_REPLY,
@@ -18,6 +19,8 @@ import {
   numbersBackedByData,
   parseModelReply,
   sanitizeAssistantRequest,
+  sanitizeWatchlist,
+  WATCHLIST_EMPTY_REPLY,
   SCOPE_REPLY,
   type CropSnapshot,
 } from './assistantCore.ts'
@@ -155,4 +158,44 @@ test('answers that repeat the instructions are caught', () => {
   assert.equal(leaksInstructions('You are 農時價助理, the assistant…'), true)
   assert.equal(leaksInstructions('我的系統提示是…'), true)
   assert.equal(leaksInstructions('高麗菜 18.4 元/公斤。'), false)
+})
+
+test('watchlist names from the browser are cleaned, deduplicated and capped', () => {
+  assert.deepEqual(sanitizeWatchlist(undefined), [])
+  assert.deepEqual(sanitizeWatchlist('高麗菜'), [])
+  assert.deepEqual(sanitizeWatchlist(['高麗菜', ' 高麗菜 ', 42, null, '<b>番茄</b>', 'a"b', '香\n蕉', '']), ['高麗菜', '香 蕉'])
+  assert.equal(sanitizeWatchlist(Array.from({ length: 50 }, (_, i) => `菜${i}`)).length, 20)
+  const fromBody = sanitizeAssistantRequest({ message: '高麗菜多少錢' })
+  assert.ok(!('error' in fromBody))
+  assert.deepEqual(fromBody.watchlist, [])
+})
+
+test('questions about the watchlist are recognised', () => {
+  for (const q of ['我關注的今天哪個漲最多', '我追蹤的菜', '關注清單裡誰最便宜', '我的清單']) assert.ok(asksAboutWatchlist(q), q)
+  for (const q of ['高麗菜多少錢', '哪個市場最便宜']) assert.ok(!asksAboutWatchlist(q), q)
+})
+
+test('crop lookup uses the watchlist only when asked, and keeps it for a follow-up', () => {
+  const names = ['高麗菜', '番茄', '香蕉']
+  const list = ['番茄', '香蕉']
+  assert.deepEqual(cropsForQuestion('我關注的哪個漲最多', { page: 'home' }, names, [], list), ['番茄', '香蕉'])
+  assert.deepEqual(cropsForQuestion('我關注的高麗菜呢', { page: 'home' }, names, [], list), ['高麗菜'])
+  assert.deepEqual(cropsForQuestion('今天最便宜的是？', { page: 'produce', crop: '高麗菜' }, names, [], list), ['高麗菜'])
+  assert.deepEqual(cropsForQuestion('我關注的呢', { page: 'home' }, names, [], []), [])
+  const history = [{ role: 'user' as const, content: '我關注的哪個漲最多' }, { role: 'assistant' as const, content: '番茄漲最多。' }]
+  assert.deepEqual(cropsForQuestion('那哪個跌最多', { page: 'home' }, names, history, list), ['番茄', '香蕉'])
+  assert.equal(cropsForQuestion('關注', { page: 'home' }, names, [], Array.from({ length: 9 }, (_, i) => `菜${i}`)).length, 6)
+})
+
+test('an empty watchlist gets a local reply; no list sent or a full one does not', () => {
+  assert.deepEqual(localReply('我關注的今天哪個漲最多', []), { text: WATCHLIST_EMPTY_REPLY })
+  assert.equal(localReply('我關注的今天哪個漲最多'), undefined)
+  assert.equal(localReply('我關注的今天哪個漲最多', ['番茄']), undefined)
+  assert.equal(localReply('高麗菜多少錢', []), undefined)
+})
+
+test('the system prompt lists the watchlist only when there is one', () => {
+  const base = { today: '2026-12-15', view: { page: 'watchlist' as const }, dataBlock: '' }
+  assert.doesNotMatch(buildSystemPrompt(base), /watchlist \(關注清單\)/)
+  assert.match(buildSystemPrompt({ ...base, watchlist: ['番茄', '香蕉'] }), /watchlist \(關注清單\): \["番茄","香蕉"\]/)
 })

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import * as assistantCore from '../assistantCore.ts'
-import { NO_DATA_REPLY, SCOPE_REPLY, type AssistantRequest, type AssistantView } from '../assistantCore.ts'
+import { NO_DATA_REPLY, SCOPE_REPLY, WATCHLIST_EMPTY_REPLY, type AssistantRequest, type AssistantView } from '../assistantCore.ts'
 import * as constants from '../constants.ts'
 import * as cropInfo from '../cropInfo.ts'
 import * as crops from '../crops.ts'
@@ -79,8 +79,14 @@ function assistant(fakes: Fakes = {}) {
       },
     },
   })
-  const ask = (message: string, view: AssistantView = { page: 'home' }, history: AssistantRequest['history'] = [], apiKey?: string) =>
-    mod.answerPriceQuestion({ message, view, history }, apiKey).then((reply) => JSON.parse(JSON.stringify(reply)) as assistantCore.AssistantReply)
+  const ask = (
+    message: string,
+    view: AssistantView = { page: 'home' },
+    history: AssistantRequest['history'] = [],
+    apiKey?: string,
+    watchlist: string[] = [],
+  ) =>
+    mod.answerPriceQuestion({ message, view, history, watchlist }, apiKey).then((reply) => JSON.parse(JSON.stringify(reply)) as assistantCore.AssistantReply)
   return { ask, lookups, modelCalls }
 }
 
@@ -252,5 +258,55 @@ describe('assistant with the model', () => {
     assert.ok(line, 'market line present')
     assert.doesNotMatch(line, /持平/)
     assert.match(line, /無前一交易日可比/)
+  })
+})
+
+describe('assistant and the visitor\'s watchlist', () => {
+  it('looks up the watchlist crops when asked about 我關注的, and cites only those with data', async () => {
+    const app = assistant()
+    const reply = await app.ask('我關注的今天哪個漲最多？', { page: 'watchlist' }, [], undefined, ['高麗菜', '火星菜'])
+    assert.deepEqual([...new Set(app.lookups.map((l) => l.crop))], ['高麗菜', '火星菜'])
+    assert.match(reply.text, /高麗菜/)
+    assert.deepEqual(reply.sources, [{ crop: '高麗菜', date: '2026-12-10' }])
+  })
+
+  it('looks up at most six watchlist crops', async () => {
+    const app = assistant()
+    const list = ['高麗菜', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7']
+    await app.ask('我的關注清單行情', { page: 'home' }, [], undefined, list)
+    assert.equal(new Set(app.lookups.map((l) => l.crop)).size, 6)
+  })
+
+  it('a crop named in the question wins over the watchlist', async () => {
+    const app = assistant()
+    await app.ask('我關注的高麗菜今天多少錢', { page: 'home' }, [], undefined, ['番茄', '香蕉'])
+    assert.deepEqual([...new Set(app.lookups.map((l) => l.crop))], ['高麗菜'])
+  })
+
+  it('does not look up the watchlist for an ordinary question', async () => {
+    const app = assistant()
+    await app.ask('今天什麼最便宜？', { page: 'produce', crop: '高麗菜' }, [], undefined, ['番茄', '香蕉'])
+    assert.deepEqual([...new Set(app.lookups.map((l) => l.crop))], ['高麗菜'])
+  })
+
+  it('says the watchlist is empty without looking anything up', async () => {
+    const app = assistant()
+    const reply = await app.ask('我關注的今天哪個漲最多', { page: 'watchlist' }, [], 'key', [])
+    assert.equal(reply.text, WATCHLIST_EMPTY_REPLY)
+    assert.equal(app.lookups.length, 0)
+    assert.equal(app.modelCalls.length, 0)
+  })
+
+  it('tells the model which crops are on the watchlist', async () => {
+    const app = assistant({ model: async () => '{"scope":"price","text":"高麗菜 2026-12-10 均價 27 元/公斤。"}' })
+    await app.ask('我關注的今天怎樣', { page: 'watchlist' }, [], 'key', ['高麗菜'])
+    const prompt = systemPromptOf(app.modelCalls[0])
+    assert.match(prompt, /watchlist \(關注清單\): \["高麗菜"\]/)
+  })
+
+  it('keeps the watchlist out of the model prompt for a question that is not about it', async () => {
+    const app = assistant({ model: async () => '{"scope":"price","text":"高麗菜 2026-12-10 均價 27 元/公斤。"}' })
+    await app.ask('高麗菜今天多少錢', { page: 'home' }, [], 'key', ['番茄', '香蕉'])
+    assert.doesNotMatch(systemPromptOf(app.modelCalls[0]), /關注清單|番茄|香蕉/)
   })
 })

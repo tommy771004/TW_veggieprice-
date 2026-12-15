@@ -1,4 +1,5 @@
 import {
+  asksAboutWatchlist,
   buildSystemPrompt,
   cropsForQuestion,
   fallbackAnswer,
@@ -129,17 +130,17 @@ function sourcesOf(snapshots: CropSnapshot[]): AssistantReply['sources'] {
 }
 
 export async function answerPriceQuestion(request: AssistantRequest, apiKey: string | undefined): Promise<AssistantReply> {
-  const { message, history, view } = request
-  const quick = localReply(message)
+  const { message, history, view, watchlist } = request
+  const quick = localReply(message, watchlist)
   if (quick) return quick
 
-  const crops = cropsForQuestion(message, view, KNOWN_CROPS, history)
+  const crops = cropsForQuestion(message, view, KNOWN_CROPS, history, watchlist)
   const focusMarket = findMarketInText(message, KNOWN_MARKETS)
   const snapshots = await Promise.all(crops.map((crop) => loadCropSnapshot(crop, view, focusMarket)))
   const withData = snapshots.filter(hasPriceData)
   const sources = sourcesOf(snapshots)
 
-  const priceQuestion = looksLikePriceQuestion(message, KNOWN_CROPS)
+  const priceQuestion = looksLikePriceQuestion(message, KNOWN_CROPS) || (asksAboutWatchlist(message) && crops.length > 0)
   // Without the model, answer only questions that plainly ask about prices.
   const answerFromData = (): AssistantReply =>
     crops.length > 0 && priceQuestion
@@ -152,7 +153,9 @@ export async function answerPriceQuestion(request: AssistantRequest, apiKey: str
 
   const today = todayISO()
   const dataBlock = withData.map(formatSnapshot).join('\n\n')
-  const systemPrompt = buildSystemPrompt({ today, view, dataBlock })
+  // The list goes to the model only when this question, or the one it follows up, is about it.
+  const aboutWatchlist = asksAboutWatchlist(message) || history.some((entry) => entry.role === 'user' && asksAboutWatchlist(entry.content))
+  const systemPrompt = buildSystemPrompt({ today, view, dataBlock, watchlist: aboutWatchlist ? watchlist : [] })
   const firstUser = history.findIndex((entry) => entry.role === 'user')
   const dialogue = firstUser < 0 ? [] : history.slice(firstUser)
 
