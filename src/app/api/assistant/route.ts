@@ -44,7 +44,7 @@ export async function POST(req: NextRequest) {
   }
 
   // Greetings and plainly off-topic questions cost nothing, so they do not use up a question.
-  const quick = localReply(request.message)
+  const quick = localReply(request.message, request.watchlist)
   if (quick) return NextResponse.json(quick, { headers: NO_STORE })
 
   const quota = await takeAssistantQuestion(req)

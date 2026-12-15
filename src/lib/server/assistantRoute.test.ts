@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import * as net from 'node:net'
-import { MAX_MESSAGE_LENGTH, SCOPE_REPLY } from '../assistantCore.ts'
+import { MAX_MESSAGE_LENGTH, SCOPE_REPLY, WATCHLIST_EMPTY_REPLY } from '../assistantCore.ts'
 import * as assistantCore from '../assistantCore.ts'
 import * as quotaCore from './assistantQuotaCore.ts'
 import { DAILY_IP_LIMIT, DAILY_QUESTION_LIMIT, QUOTA_COOKIE_NAME, QUOTA_EXHAUSTED_MESSAGE, signVisitorId, newVisitorId } from './assistantQuotaCore.ts'
@@ -171,6 +171,16 @@ describe('assistant daily quota through /api/assistant', () => {
     const greeting = await a.ask('你好', { cookie })
     assert.equal(greeting.status, 200)
     assert.equal(greeting.json.text, SCOPE_REPLY)
+    assert.equal(a.db!.total(), 1)
+  })
+
+  it('does not use a question when asked about an empty watchlist', async () => {
+    const a = app({ answer: async () => ({ text: SCOPE_REPLY }) })
+    const first = await a.ask('高麗菜多少錢')
+    const cookie = first.issued!
+    const r = await a.ask('', { cookie, body: { message: '我關注的今天哪個漲最多', history: [], view: { page: 'watchlist' }, watchlist: [] } })
+    assert.equal(r.status, 200)
+    assert.equal(r.json.text, WATCHLIST_EMPTY_REPLY)
     assert.equal(a.db!.total(), 1)
   })
 

@@ -6,10 +6,13 @@ import { createPortal } from 'react-dom'
 import {
   MAX_HISTORY_MESSAGES,
   MAX_MESSAGE_LENGTH,
+  MAX_WATCHLIST_NAMES,
   SCOPE_REPLY,
   type AssistantReply,
   type AssistantView,
 } from '@/lib/assistantCore'
+import { getWatchlist } from '@/lib/watchlist'
+import type { WatchlistItem } from '@/lib/types'
 import {
   CLOSE_FALLBACK_EASING,
   CLOSE_SPRING,
@@ -65,7 +68,24 @@ interface Suggestion {
   text: string
 }
 
-function suggestionsFor(view: AssistantView): Suggestion[] {
+const WATCHLIST_SUGGESTIONS: Suggestion[] = [
+  { icon: 'trending_up', title: '關注漲幅', text: '我關注的今天哪個漲最多？' },
+  { icon: 'trending_down', title: '關注跌幅', text: '我關注的今天哪個跌最多？' },
+  { icon: 'sell', title: '關注價格', text: '我關注的今天哪個最便宜？' },
+]
+
+/** Crop names on the visitor's 關注清單, sent with each question so the assistant can answer about them. */
+function watchlistNames(): string[] {
+  const list: unknown = getWatchlist()
+  if (!Array.isArray(list)) return []
+  return (list as WatchlistItem[])
+    .map((item) => (typeof item?.cropName === 'string' ? item.cropName.trim() : ''))
+    .filter(Boolean)
+    .slice(0, MAX_WATCHLIST_NAMES)
+}
+
+function suggestionsFor(view: AssistantView, followsCrops: boolean): Suggestion[] {
+  if (view.page === 'watchlist') return WATCHLIST_SUGGESTIONS
   const subject = viewSubject(view)
   if (subject) {
     return [
@@ -75,7 +95,9 @@ function suggestionsFor(view: AssistantView): Suggestion[] {
     ]
   }
   return [
-    { icon: 'sell', title: '今日價格', text: '今天高麗菜多少錢？' },
+    followsCrops
+      ? { icon: 'favorite', title: '我的關注', text: '我關注的今天哪個漲最多？' }
+      : { icon: 'sell', title: '今日價格', text: '今天高麗菜多少錢？' },
     { icon: 'storefront', title: '市場比價', text: '香蕉哪個市場最便宜？' },
     { icon: 'trending_up', title: '近期走勢', text: '番茄最近是漲還是跌？' },
   ]
@@ -274,7 +296,7 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
       const res = await fetch('/api/assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, history, view }),
+        body: JSON.stringify({ message, history, view, watchlist: watchlistNames() }),
       })
       const json = (await res.json().catch(() => ({}))) as Partial<AssistantReply> & { error?: string }
       if (!res.ok || typeof json.text !== 'string') {
@@ -299,7 +321,7 @@ export default function AssistantPanel({ open, onClose, view, entries, setEntrie
 
   if (!mounted) return null
   const label = viewLabel(view)
-  const suggestions = suggestionsFor(view)
+  const suggestions = suggestionsFor(view, watchlistNames().length > 0)
 
   return createPortal(
     <div className={`fixed inset-0 z-[110] flex items-end justify-center md:items-center md:p-6 ${open ? '' : 'pointer-events-none'}`}>
