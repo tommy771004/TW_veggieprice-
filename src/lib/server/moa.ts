@@ -334,6 +334,24 @@ function pickCostPerKg(record: Record<string, unknown>): number | null {
   return null;
 }
 
+function formatErrorWithCause(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const cause = (err as Error & { cause?: unknown }).cause;
+  if (!cause || typeof cause !== "object") return err.message;
+  const causeObj = cause as { code?: unknown; name?: unknown; message?: unknown };
+  const code = typeof causeObj.code === "string"
+    ? causeObj.code
+    : typeof causeObj.name === "string"
+      ? causeObj.name
+      : "";
+  const detail =
+    typeof causeObj.message === "string" && causeObj.message !== err.message
+      ? causeObj.message
+      : "";
+  const extra = [code, detail].filter(Boolean).join(": ");
+  return extra ? `${err.message} (${extra})` : err.message;
+}
+
 /**
  * 通用重試包裝器 — 指數退避 + Full-Jitter。
  *
@@ -368,7 +386,7 @@ async function withRetry<T>(
         attempt: attempt + 1,
         maxRetries: retries,
         delayMs: delay,
-        error: err instanceof Error ? err.message : String(err),
+        error: formatErrorWithCause(err),
       });
       await new Promise((r) => setTimeout(r, delay));
     }
@@ -777,11 +795,71 @@ function localizeMarketType(code: string | undefined): string | undefined {
   return MARKET_TYPE_LABELS[code];
 }
 
+function filterLocalRestDays(
+  records: MarketRestDay[],
+  market: string,
+  startDate: string,
+  endDate: string,
+): MarketRestDay[] {
+  const seen = new Set<string>();
+  const items: MarketRestDay[] = [];
+  for (const record of records) {
+    if (!record?.marketName || !record.date) continue;
+    if (record.date < startDate || record.date > endDate) continue;
+    const marketName = record.marketName;
+    if (
+      market === "全部市場" ||
+      marketName === market ||
+      marketName.includes(market) ||
+      market.includes(marketName)
+    ) {
+      const key = `${marketName}_${record.date}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        marketName,
+        date: record.date,
+        note: record.note,
+      });
+    }
+  }
+  items.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      a.marketName.localeCompare(b.marketName, "zh-TW"),
+  );
+  return items;
+}
+
 async function fetchMarketRestDaysUncached(
   market: string,
   startDate: string,
   endDate: string,
 ): Promise<MarketRestDayResult> {
+  // Prefer the synced static rest-day calendar (public/data/market-rest-days.json)
+  // when it covers the requested year so overseas serverless runtimes avoid MOA WCF timeouts.
+  let localRecords: MarketRestDay[] = [];
+  try {
+    const parsed = await readLocalDataJson<MarketRestDay[]>(
+      "market-rest-days.json",
+    );
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      localRecords = parsed;
+      const startYear = startDate.slice(0, 4);
+      if (
+        localRecords.some(
+          (r) => typeof r?.date === "string" && r.date.startsWith(startYear),
+        )
+      ) {
+        return {
+          items: filterLocalRestDays(localRecords, market, startDate, endDate),
+        };
+      }
+    }
+  } catch {
+    // Fall through to live MOA WCF endpoints.
+  }
+
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -810,6 +888,17 @@ async function fetchMarketRestDaysUncached(
     ]);
 
     clearTimeout(timer);
+
+    if (farmRes.status === "rejected" && fishRes.status === "rejected") {
+      if (localRecords.length > 0) {
+        return {
+          items: filterLocalRestDays(localRecords, market, startDate, endDate),
+        };
+      }
+      throw farmRes.reason instanceof Error
+        ? farmRes.reason
+        : new Error("MOA rest-day upstream unavailable");
+    }
 
     const records: any[] = [
       ...(farmRes.status === "fulfilled" ? farmRes.value?.Data || [] : []),
@@ -880,6 +969,11 @@ async function fetchMarketRestDaysUncached(
     );
     return { items };
   } catch (error) {
+    if (localRecords.length > 0) {
+      return {
+        items: filterLocalRestDays(localRecords, market, startDate, endDate),
+      };
+    }
     return {
       items: [],
       error: error instanceof Error ? error.message : "Unknown MOA fetch error",
@@ -894,7 +988,7 @@ export async function fetchMarketRestDays(
 ): Promise<MarketRestDayResult> {
   const cachedFn = unstable_cache(
     () => fetchMarketRestDaysUncached(market, startDate, endDate),
-    ["moa-market-rest-days-v1", market, startDate, endDate],
+    ["moa-market-rest-days-v2", market, startDate, endDate],
     { revalidate: 1800, tags: ["moa-market-rest-days"] },
   );
 
@@ -1336,19 +1430,17 @@ interface OpenDataRecord {
 async function fetchRecentOpenDataUncached(): Promise<
   (NormalizedPriceRecord & { _typeCode?: string })[]
 > {
+  let staleLocalRecords: (NormalizedPriceRecord & { _typeCode?: string })[] | null = null;
+  let staleLocalDate = "";
+
   try {
     const parsed = await readLocalDataJson<{
       metadata?: { lastUpdated?: string };
       data: LocalDailyRecord[];
     }>("latest-opendata.json");
 
-    if (parsed.metadata && parsed.metadata.lastUpdated) {
-      const lastUpdatedDate = parsed.metadata.lastUpdated.split("T")[0];
-      const today = todayISO();
-
-      if (lastUpdatedDate >= subtractDays(today, 3)) {
-        console.log("Using local JSON data:", lastUpdatedDate);
-        return parsed.data.map((d: LocalDailyRecord) => ({
+    const mapped = Array.isArray(parsed.data)
+      ? parsed.data.map((d: LocalDailyRecord) => ({
           cropCode: d.CropCode ?? "",
           cropName: d.CropName ?? "",
           marketName: d.MarketName ?? "",
@@ -1360,12 +1452,25 @@ async function fetchRecentOpenDataUncached(): Promise<
           transWeight: Number(d.Trans_Quantity) || 0,
           date: rocToISO(d.TransDate ?? ""),
           _typeCode: d.TcType,
-        }));
-      } else {
-        console.log(
-          `Local JSON is old (${lastUpdatedDate}), falling back to live API`,
-        );
+        }))
+      : [];
+
+    if (mapped.length > 0 && parsed.metadata?.lastUpdated) {
+      const lastUpdatedDate = parsed.metadata.lastUpdated.split("T")[0];
+      const today = todayISO();
+
+      if (lastUpdatedDate >= subtractDays(today, 3)) {
+        console.log("Using local JSON data:", lastUpdatedDate);
+        return mapped;
       }
+
+      staleLocalRecords = mapped;
+      staleLocalDate = lastUpdatedDate;
+      console.log(
+        `Local JSON is old (${lastUpdatedDate}), trying live API with local fallback`,
+      );
+    } else if (mapped.length > 0) {
+      staleLocalRecords = mapped;
     }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
@@ -1376,7 +1481,24 @@ async function fetchRecentOpenDataUncached(): Promise<
     }
   }
 
-  return fetchRecentOpenDataLive();
+  try {
+    const live = await fetchRecentOpenDataLive();
+    if (live.length > 0) return live;
+  } catch (err) {
+    if (staleLocalRecords) {
+      log.warn("live OpenData failed, falling back to stale local JSON", {
+        lastUpdatedDate: staleLocalDate || "unknown",
+        error: formatErrorWithCause(err),
+      });
+      return staleLocalRecords;
+    }
+    throw err;
+  }
+
+  if (staleLocalRecords) {
+    return staleLocalRecords;
+  }
+  return [];
 }
 
 async function fetchRecentOpenDataLiveUncached(): Promise<
@@ -1765,15 +1887,16 @@ function processRawRecordsToResult(
 // never use local. Missing days are simply left out; buildInterpolatedHistory marks
 // them isClosed (休市), which is exactly the desired behavior.
 //
-// Falls back to the v1 API (returns null) only when local can't be trusted:
-//   - no file within the last 5 days of the range  → sync likely stale, API may be fresher
-//   - zero records for the crop                     → e.g. name/alias mismatch, let v1 try
-async function historyFromLocalDaily(
+// Returns `{ result, isFresh }` whenever local files contain rows for the crop:
+//   - `isFresh === true`  → newest file is within 5 days of endDate; serve directly
+//   - `isFresh === false` → sync looks stale; callers try live v1 API first and fall
+//                           back to `result` if MOA upstream is unreachable (no 502).
+async function readLocalDailyHistory(
   cropName: string,
   market: string,
   startDate: string,
   endDate: string,
-): Promise<FetchMarketDataResult | null> {
+): Promise<{ result: FetchMarketDataResult; isFresh: boolean } | null> {
   try {
     const dates = dateRange(startDate, endDate);
     const records: NormalizedPriceRecord[] = [];
@@ -1809,16 +1932,19 @@ async function historyFromLocalDaily(
       }),
     );
 
-    // Trust local only when sync looks alive and the crop actually has local rows.
-    const syncAlive = newestFile !== "" && newestFile >= subtractDays(endDate, 5);
     const cropRecords = selectMoaCropRows(cropName, records, (r) => r.cropName);
-    if (!syncAlive || cropRecords.length === 0) return null;
+    if (cropRecords.length === 0) return null;
 
-    return buildInterpolatedHistory({
-      records: cropRecords,
-      dates,
-      labelForDate: dateLabel,
-    });
+    const isFresh =
+      newestFile !== "" && newestFile >= subtractDays(endDate, 5);
+    return {
+      result: buildInterpolatedHistory({
+        records: cropRecords,
+        dates,
+        labelForDate: dateLabel,
+      }),
+      isFresh,
+    };
   } catch {
     return null; // fall through to the live API path
   }
@@ -1830,8 +1956,8 @@ export async function fetchLocalMarketDataByDates(
   startDate: string,
   endDate: string,
 ): Promise<FetchMarketDataResult> {
-  const localResult = await historyFromLocalDaily(cropName, market, startDate, endDate)
-  if (localResult) return localResult
+  const local = await readLocalDailyHistory(cropName, market, startDate, endDate)
+  if (local) return local.result
 
   return {
     data: [],
@@ -1850,13 +1976,13 @@ export async function fetchMarketData(
 
   const cachedFn = unstable_cache(
     async (): Promise<FetchMarketDataResult> => {
-      const localResult = await historyFromLocalDaily(
+      const local = await readLocalDailyHistory(
         cropName,
         market,
         startDate,
         endDate,
       );
-      if (localResult) return localResult;
+      if (local?.isFresh) return local.result;
 
       const params = new URLSearchParams({
         Start_time: isoToROC(startDate),
@@ -1873,6 +1999,14 @@ export async function fetchMarketData(
       try {
         rawRecords = await fetchMOARecords(params);
       } catch (error) {
+        if (local) {
+          log.warn("live history failed, falling back to stale local daily data", {
+            cropName,
+            market: market || "全部市場",
+            error: formatErrorWithCause(error),
+          });
+          return local.result;
+        }
         return {
           data: [],
           closedDays: [],
@@ -1882,11 +2016,13 @@ export async function fetchMarketData(
       }
 
       // MOA's CropName is a substring match (薑 → 紅薑花); keep only this crop's 品名.
-      return processRawRecordsToResult(
+      const liveResult = processRawRecordsToResult(
         selectMoaCropRows(cropName, rawRecords, (r) => r.CropName ?? ""),
         startDate,
         endDate,
       );
+      if (liveResult.error && local) return local.result;
+      return liveResult;
     },
     ["moa-market-data-v1", cropName, market, period, endDate],
     { revalidate: 120, tags: [`history-${cropName}`] },
@@ -1903,13 +2039,13 @@ export async function fetchMarketDataByDates(
 ): Promise<FetchMarketDataResult> {
   const cachedFn = unstable_cache(
     async (): Promise<FetchMarketDataResult> => {
-      const localResult = await historyFromLocalDaily(
+      const local = await readLocalDailyHistory(
         cropName,
         market,
         startDate,
         endDate,
       );
-      if (localResult) return localResult;
+      if (local?.isFresh) return local.result;
 
       const params = new URLSearchParams({
         Start_time: isoToROC(startDate),
@@ -1926,6 +2062,14 @@ export async function fetchMarketDataByDates(
       try {
         rawRecords = await fetchMOARecords(params);
       } catch (error) {
+        if (local) {
+          log.warn("live history range failed, falling back to stale local daily data", {
+            cropName,
+            market: market || "全部市場",
+            error: formatErrorWithCause(error),
+          });
+          return local.result;
+        }
         return {
           data: [],
           closedDays: [],
@@ -1935,11 +2079,13 @@ export async function fetchMarketDataByDates(
       }
 
       // MOA's CropName is a substring match (薑 → 紅薑花); keep only this crop's 品名.
-      return processRawRecordsToResult(
+      const liveResult = processRawRecordsToResult(
         selectMoaCropRows(cropName, rawRecords, (r) => r.CropName ?? ""),
         startDate,
         endDate,
       );
+      if (liveResult.error && local) return local.result;
+      return liveResult;
     },
     ["moa-market-data-range-v1", cropName, market, startDate, endDate],
     { revalidate: 120, tags: [`history-${cropName}`] },
@@ -2237,8 +2383,37 @@ export async function fetchMarketOverviewTrend(
 // Livestock feed implementations live in livestockFeed.ts (re-exported at bottom).
 
 
+function rankSeasonalCrops(
+  records: ReadonlyArray<{ cropName: string; transWeight: number }>,
+): SeasonalItem[] {
+  const volumeMap = new Map<string, number>();
+  for (const record of records) {
+    if (!record.cropName || record.transWeight <= 0) continue;
+    volumeMap.set(
+      record.cropName,
+      (volumeMap.get(record.cropName) ?? 0) + record.transWeight,
+    );
+  }
+
+  return [...volumeMap.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([cropName]) => {
+      const desc = CROP_DESCRIPTIONS[cropName];
+      return {
+        cropName,
+        emoji: getCropEmoji(cropName),
+        category: getProduceCategory(cropName),
+        reason: desc?.reason ?? "近期交易量排行",
+        note: desc?.note ?? `${cropName}近期交易活躍，可留意行情動態。`,
+      };
+    });
+}
+
 // Returns the top-3 crops by total trading volume over the last 7 days.
-// Uses a 5-page cap (vs global MAX_PAGES=50) to stay within Vercel function budgets.
+// Prefers the local/memoized OpenData snapshot (avoids hitting MOA live API on
+// /seasonal and /healthy-basket) and falls back to MOA v1 (5-page cap) only when
+// local data is unavailable.
 export async function fetchSeasonalCrops(): Promise<{
   crops: SeasonalItem[];
   error?: string;
@@ -2249,6 +2424,22 @@ export async function fetchSeasonalCrops(): Promise<{
     async (): Promise<{ crops: SeasonalItem[] }> => {
       const endDate = dateKey;
       const startDate = subtractDays(endDate, 7);
+
+      try {
+        const recent = await fetchRecentOpenData();
+        const produceOnly = recent.filter(
+          (r) => r._typeCode !== CROP_TYPE_FLOWER,
+        );
+        const inWindow = produceOnly.filter(
+          (r) => r.date >= startDate && r.date <= endDate,
+        );
+        const source = inWindow.length > 0 ? inWindow : produceOnly;
+        const localCrops = rankSeasonalCrops(source);
+        if (localCrops.length > 0) return { crops: localCrops };
+      } catch {
+        // Fall through to live MOA v1 API.
+      }
+
       const params = new URLSearchParams({
         Start_time: isoToROC(startDate),
         End_time: isoToROC(endDate),
@@ -2264,34 +2455,9 @@ export async function fetchSeasonalCrops(): Promise<{
       }
 
       if (rawRecords.length === 0) return { crops: [] };
-
-      const volumeMap = new Map<string, number>();
-      for (const raw of rawRecords) {
-        const record = parseRecord(raw);
-        if (!record.cropName || record.transWeight <= 0) continue;
-        volumeMap.set(
-          record.cropName,
-          (volumeMap.get(record.cropName) ?? 0) + record.transWeight,
-        );
-      }
-
-      const crops = [...volumeMap.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 3)
-        .map(([cropName]) => {
-          const desc = CROP_DESCRIPTIONS[cropName];
-          return {
-            cropName,
-            emoji: getCropEmoji(cropName),
-            category: getProduceCategory(cropName),
-            reason: desc?.reason ?? "近期交易量排行",
-            note: desc?.note ?? `${cropName}近期交易活躍，可留意行情動態。`,
-          };
-        });
-
-      return { crops };
+      return { crops: rankSeasonalCrops(rawRecords.map(parseRecord)) };
     },
-    ["moa-seasonal-crops-v2", dateKey],
+    ["moa-seasonal-crops-v3", dateKey],
     { revalidate: 1800 },
   );
 

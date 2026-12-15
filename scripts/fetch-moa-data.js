@@ -3,6 +3,14 @@ const path = require('path');
 const https = require('https');
 const { readRecentMoaData } = require('./recent-moa-data');
 const { readLivestockSnapshot, mergeLivestockSnapshot } = require('./livestock-snapshot');
+const {
+  formatFetchError,
+  shouldWriteArraySnapshot,
+  shouldWriteEnvelopeSnapshot,
+} = require('./snapshot-guard');
+
+let upstreamAttempted = 0;
+let upstreamSucceeded = 0;
 
 // Helper to fetch with retries using exponential backoff + full jitter.
 // Jitter formula: random delay in [0, min(CAP, base * 2^attempt)] — avoids
@@ -10,6 +18,7 @@ const { readLivestockSnapshot, mergeLivestockSnapshot } = require('./livestock-s
 async function fetchWithRetry(url, options = {}, retries = 3) {
   const BASE_DELAY_MS = 1000;   // 1 s
   const MAX_DELAY_MS  = 30000;  // 30 s ceiling
+  upstreamAttempted += 1;
 
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
@@ -33,14 +42,16 @@ async function fetchWithRetry(url, options = {}, retries = 3) {
         throw new Error(`Non-JSON response (HTML): ${text.substring(0, 120).replace(/\s+/g, ' ')}`);
       }
 
-      return JSON.parse(text);
+      const parsed = JSON.parse(text);
+      upstreamSucceeded += 1;
+      return parsed;
     } catch (err) {
       if (attempt === retries) throw err;
 
       // Full-jitter backoff: uniform random in [0, min(CAP, base * 2^attempt)]
       const ceiling = Math.min(MAX_DELAY_MS, BASE_DELAY_MS * Math.pow(2, attempt));
       const delay = Math.floor(Math.random() * ceiling);
-      console.warn(`[attempt ${attempt}/${retries}] ${url} failed: ${err.message}. Retrying in ${delay}ms...`);
+      console.warn(`[attempt ${attempt}/${retries}] ${url} failed: ${formatFetchError(err)}. Retrying in ${delay}ms...`);
       await new Promise(resolve => setTimeout(resolve, delay));
     }
   }
@@ -303,6 +314,8 @@ function mergeFlowerIntoDaily(dailyDataDir, byDate) {
 }
 
 async function main() {
+  upstreamAttempted = 0;
+  upstreamSucceeded = 0;
   const publicDataDir = path.join(__dirname, '..', 'public', 'data');
   const dailyDataDir = path.join(publicDataDir, 'daily');
 
@@ -407,7 +420,7 @@ async function main() {
       
       await new Promise(resolve => setTimeout(resolve, 300)); // Interval 0.3s
     } catch (err) {
-      console.error(`\n      ❌ 擷取資料失敗:`, err.message);
+      console.error(`\n      ❌ 擷取資料失敗:`, formatFetchError(err));
     }
     
     console.log(`   ✅ [${isoDate}] 完成處理. 總計: ${dailyRecords.length} 筆`);
@@ -477,17 +490,25 @@ async function main() {
   const latestRecords = readRecentMoaData(dailyDataDir, todayStr);
   
   const filePath = path.join(publicDataDir, 'latest-opendata.json');
-  const tempFilePath = filePath + '.tmp';
-  const payload = {
-    metadata: {
-      lastUpdated: new Date().toISOString(),
-      recordCount: latestRecords.length
-    },
-    data: latestRecords
-  };
-  fs.writeFileSync(tempFilePath, JSON.stringify(payload), 'utf-8');
-  fs.renameSync(tempFilePath, filePath);
-  console.log(`🎉 Successfully saved ${latestRecords.length} recent records to ${filePath}`);
+  const opendataDecision = shouldWriteEnvelopeSnapshot(latestRecords, filePath, {
+    requireFreshUpdate: true,
+    hasFreshUpdate: fetchedAny,
+  });
+  if (opendataDecision.write) {
+    const tempFilePath = filePath + '.tmp';
+    const payload = {
+      metadata: {
+        lastUpdated: new Date().toISOString(),
+        recordCount: latestRecords.length
+      },
+      data: latestRecords
+    };
+    fs.writeFileSync(tempFilePath, JSON.stringify(payload), 'utf-8');
+    fs.renameSync(tempFilePath, filePath);
+    console.log(`🎉 Successfully saved ${latestRecords.length} recent records to ${filePath}`);
+  } else {
+    console.warn(`⚠️ latest-opendata.json 保留既有 snapshot (${opendataDecision.reason})，不覆寫。`);
+  }
   
   // -------------------------------------------------------------
   // Phase 2: Livestock & Poultry Data Fetching
@@ -592,24 +613,35 @@ async function main() {
   }
 
   const livestockPath = path.join(publicDataDir, 'latest-livestock.json');
-  const tempLivestockPath = livestockPath + '.tmp';
+  const hasFreshLivestock = Object.values(livestockData).some(
+    (rows) => Array.isArray(rows) && rows.length > 0
+  );
   // Never let a run where MOA was unreachable erase the previous 肉品 snapshot.
   const merged = mergeLivestockSnapshot(livestockData, readLivestockSnapshot(livestockPath));
   livestockData = merged.data;
   if (merged.kept.length > 0) {
     console.warn(`   ⚠️ 以下畜禽資料本次沒有取得，保留既有 snapshot: ${merged.kept.join(', ')}`);
   }
-  const livestockPayload = {
-    metadata: {
-      lastUpdated: new Date().toISOString(),
-      startISO,
-      endISO
-    },
-    data: livestockData
-  };
-  fs.writeFileSync(tempLivestockPath, JSON.stringify(livestockPayload), 'utf-8');
-  fs.renameSync(tempLivestockPath, livestockPath);
-  console.log(`🎉 Successfully saved livestock records to ${livestockPath}`);
+  const livestockDecision = shouldWriteEnvelopeSnapshot(livestockData, livestockPath, {
+    requireFreshUpdate: true,
+    hasFreshUpdate: hasFreshLivestock,
+  });
+  if (livestockDecision.write) {
+    const tempLivestockPath = livestockPath + '.tmp';
+    const livestockPayload = {
+      metadata: {
+        lastUpdated: new Date().toISOString(),
+        startISO,
+        endISO
+      },
+      data: livestockData
+    };
+    fs.writeFileSync(tempLivestockPath, JSON.stringify(livestockPayload), 'utf-8');
+    fs.renameSync(tempLivestockPath, livestockPath);
+    console.log(`🎉 Successfully saved livestock records to ${livestockPath}`);
+  } else {
+    console.warn(`⚠️ latest-livestock.json 保留既有 snapshot (${livestockDecision.reason})，不覆寫。`);
+  }
 
   const seafoodPath = path.join(publicDataDir, 'latest-seafood.json');
   if (seafoodFetchSucceeded) {
@@ -718,12 +750,22 @@ async function main() {
     const normalizedRestDays = Array.from(uniqueMap.values());
     
     const restDaysPath = path.join(publicDataDir, 'market-rest-days.json');
-    const tempRestDaysPath = restDaysPath + '.tmp';
-    fs.writeFileSync(tempRestDaysPath, JSON.stringify(normalizedRestDays), 'utf-8');
-    fs.renameSync(tempRestDaysPath, restDaysPath);
-    console.log(`🎉 Successfully saved ${normalizedRestDays.length} market rest day records to ${restDaysPath}`);
+    const restDaysDecision = shouldWriteArraySnapshot(normalizedRestDays, restDaysPath);
+    if (restDaysDecision.write) {
+      const tempRestDaysPath = restDaysPath + '.tmp';
+      fs.writeFileSync(tempRestDaysPath, JSON.stringify(normalizedRestDays), 'utf-8');
+      fs.renameSync(tempRestDaysPath, restDaysPath);
+      console.log(`🎉 Successfully saved ${normalizedRestDays.length} market rest day records to ${restDaysPath}`);
+    } else {
+      console.warn(`⚠️ market-rest-days.json 保留既有 snapshot (${restDaysDecision.reason}，既有 ${restDaysDecision.existingCount} 筆)，不覆寫。`);
+    }
   } catch (err) {
-    console.warn(`   ⚠️ 批發市場休市日大發生未預期錯誤:`, err.message);
+    console.warn(`   ⚠️ 批發市場休市日大發生未預期錯誤:`, formatFetchError(err));
+  }
+
+  if (upstreamAttempted > 0 && upstreamSucceeded === 0) {
+    console.error(`❌ 所有 MOA 上游請求皆失敗 (${upstreamAttempted} 次皆無法連線)，已保留既有靜態資料。`);
+    process.exit(1);
   }
 
   if (fetchedAny) {
