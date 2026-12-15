@@ -11,8 +11,6 @@ import {
   type AssistantReply,
   type AssistantView,
 } from '@/lib/assistantCore'
-import { getWatchlist } from '@/lib/watchlist'
-import type { WatchlistItem } from '@/lib/types'
 import {
   CLOSE_FALLBACK_EASING,
   CLOSE_SPRING,
@@ -22,6 +20,8 @@ import {
   startScale,
   transformOrigin,
 } from '@/lib/client/assistantMotion'
+import { getWatchlist } from '@/lib/watchlist'
+import type { WatchlistItem } from '@/lib/types'
 
 export interface ChatEntry {
   id: number
