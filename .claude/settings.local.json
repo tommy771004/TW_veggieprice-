@@ -87,14 +87,6 @@
       "mcp__claude_ai_Claude_Docs__query",
       "mcp__claude_ai_Claude_Docs__read",
       "mcp__claude_ai_Claude_Docs__update",
-      "mcp__gsc__detect_quick_wins",
-      "mcp__gsc__enhanced_search_analytics",
-      "mcp__gsc__get_sitemap",
-      "mcp__gsc__index_inspect",
-      "mcp__gsc__list_sitemaps",
-      "mcp__gsc__list_sites",
-      "mcp__gsc__search_analytics",
-      "mcp__gsc__submit_sitemap",
       "mcp__ide__executeCode",
       "mcp__ide__getDiagnostics",
       "mcp__pinoc__expand_environment",
@@ -125,7 +117,13 @@
       "mcp__plugin_context-mode_context-mode__ctx_purge",
       "mcp__plugin_context-mode_context-mode__ctx_search",
       "mcp__plugin_context-mode_context-mode__ctx_stats",
-      "mcp__plugin_context-mode_context-mode__ctx_upgrade"
+      "mcp__plugin_context-mode_context-mode__ctx_upgrade",
+      "ArtifactComments",
+      "ArtifactData",
+      "FetchInboxMessage",
+      "NotebookEdit",
+      "ReadNotifications",
+      "SendUserFile"
     ]
   },
   "enabledMcpjsonServers": [
