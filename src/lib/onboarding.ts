@@ -11,6 +11,9 @@ export const ONBOARDING_STORAGE_KEY = 'veggieprice_onboarding_seen'
 
 export const ONBOARDING_SEEN_ATTR = 'data-onboarding-seen'
 
+/** Window event fired once the visitor closes onboarding, so other dialogs can wait their turn. */
+export const ONBOARDING_DONE_EVENT = 'veggieprice:onboarding-done'
+
 /** Inline <head> script: flag <html> when the visitor already finished onboarding. */
 export const ONBOARDING_HEAD_SCRIPT = `try{if(localStorage.getItem(${JSON.stringify(ONBOARDING_STORAGE_KEY)}))document.documentElement.setAttribute(${JSON.stringify(ONBOARDING_SEEN_ATTR)},'')}catch(e){}`
 

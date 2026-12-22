@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { triggerHaptic, hapticPatterns } from '@/lib/haptics'
 
-import { ONBOARDING_STORAGE_KEY as STORAGE_KEY } from '@/lib/onboarding'
+import { ONBOARDING_DONE_EVENT, ONBOARDING_STORAGE_KEY as STORAGE_KEY } from '@/lib/onboarding'
 
 const STEPS = [
   {
@@ -103,6 +103,7 @@ export function OnboardingModal() {
         // Storage blocked: still close for this session.
       }
       setSeen(true)
+      window.dispatchEvent(new Event(ONBOARDING_DONE_EVENT))
     }, 300)
   }
 
