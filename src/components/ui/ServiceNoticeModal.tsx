@@ -24,7 +24,7 @@ function readStorage(key: string): string | null {
 }
 
 /**
- * Temporary outage notice (see lib/serviceNotice.ts). Rendered only on the
+ * Temporary site-wide notice (see lib/serviceNotice.ts). Rendered only on the
  * client, after mount: it depends on the clock and on localStorage, so the
  * server HTML never contains it and hydration can't disagree.
  */
@@ -174,7 +174,7 @@ export function ServiceNoticeModal() {
         </button>
 
         <div className="text-center">
-          <div className="text-4xl sm:text-5xl mb-3 sm:mb-4 leading-none select-none" aria-hidden="true">🛠️</div>
+          <div className="text-4xl sm:text-5xl mb-3 sm:mb-4 leading-none select-none" aria-hidden="true">{notice.emoji}</div>
           <p className="text-label-bold text-outline mb-1">系統公告</p>
           <h2 id={titleId} className="text-headline-lg font-bold text-on-surface">
             {notice.title}

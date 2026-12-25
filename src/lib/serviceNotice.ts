@@ -1,5 +1,5 @@
 /**
- * Temporary site-wide notice (e.g. an upstream outage), shown once per visitor
+ * Temporary site-wide notice (e.g. an upstream outage or its recovery), shown once per visitor
  * as a dialog by ServiceNoticeModal.
  *
  * Lifecycle:
@@ -17,6 +17,8 @@ export type ServiceNotice = {
   /** ISO 8601 with offset, e.g. 2026-12-22T00:00:00+08:00. */
   startsAt: string
   endsAt: string
+  /** Decorative mark shown above the title. */
+  emoji: string
   title: string
   /** Short plain-language sections, read top to bottom. */
   sections: ReadonlyArray<{ heading: string; body: string }>
@@ -25,22 +27,19 @@ export type ServiceNotice = {
 export const SERVICE_NOTICE_STORAGE_KEY = 'veggieprice_service_notice_dismissed'
 
 export const ACTIVE_SERVICE_NOTICE: ServiceNotice | null = {
-  id: '2026-12-moa-opendata-outage',
-  startsAt: '2026-12-22T00:00:00+08:00',
-  endsAt: '2026-12-29T23:59:59+08:00',
-  title: '最新行情暫停更新',
+  id: '2026-12-moa-opendata-restored',
+  startsAt: '2026-12-25T00:00:00+08:00',
+  endsAt: '2026-12-31T23:59:59+08:00',
+  emoji: '✅',
+  title: '資料已經恢復正常更新',
   sections: [
     {
-      heading: '哪裡出了問題',
-      body: '本站的價格來自農業部的「資料開放平台」。這個政府網站從 12 月 22 日起連不上，所以我們暫時拿不到新的行情。',
+      heading: '現在的狀況',
+      body: '農業部的「資料開放平台」已經恢復連線，本站行情照常每天更新。',
     },
     {
-      heading: '對你的影響',
-      body: '蔬菜、水果、肉品、漁產的價格停在 12 月 21 日以前，漲跌也是當時的數字，不是今天的。查詢、關注清單等功能都能照常使用。',
-    },
-    {
-      heading: '接下來會怎樣',
-      body: '我們每天會自動重試，平台恢復後新資料會自動補上，你不需要做任何事。',
+      heading: '先前停更的價格',
+      body: '12 月 22 日到 24 日的行情已經補齊。若仍看到舊價格，重新整理頁面即可。',
     },
   ],
 }

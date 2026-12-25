@@ -6,6 +6,7 @@ const notice: ServiceNotice = {
   id: 'test-notice',
   startsAt: '2026-12-22T00:00:00+08:00',
   endsAt: '2026-12-29T23:59:59+08:00',
+  emoji: 'e',
   title: 't',
   sections: [],
 }
