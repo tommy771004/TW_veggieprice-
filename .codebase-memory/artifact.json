@@ -1,11 +1,11 @@
 {
     "schema_version": 2,
-    "commit": "a434f2c7fc63103f5dd62e7035af701cf1c471a0",
-    "indexed_at": "2026-12-22T04:01:20Z",
+    "commit": "41538c701645a6842c604061f481d056899c3637",
+    "indexed_at": "2026-12-22T05:15:58Z",
     "project": "Users-xieyuanyou-Documents-TW_veggieprice",
     "nodes": 14307,
-    "edges": 23408,
+    "edges": 23406,
     "original_size": 2390949888,
-    "compressed_size": 5295294,
+    "compressed_size": 5298051,
     "compression_level": 3
 }
